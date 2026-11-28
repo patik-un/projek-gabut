@@ -56,8 +56,24 @@ class BoothAppearanceTests(unittest.IsolatedAsyncioTestCase):
     async def upload(self, data=None, **extra):
         return await self.call("POST", {"data_base64": data or image_data(), **extra}, "/photobooth/appearance/image")
 
+    async def test_display_orientation_survives_reload_and_background_upload(self):
+        config = self.directory / "booth_appearance.json"
+        config.write_text(json.dumps({"theme": "floral", "dim": 12, "image_filename": None}))
+        _, legacy = await self.call()
+        self.assertEqual((legacy["theme"], legacy.get("display_orientation")), ("floral", "landscape"))
+        status, portrait = await self.call("POST", {"theme": "floral", "dim": 12, "display_orientation": "portrait"})
+        self.assertEqual(status, 200)
+        self.assertEqual(portrait["display_orientation"], "portrait")
+        self.assertEqual((await self.call(app=self.make_app()))[1], portrait)
+        self.assertEqual((await self.upload())[1]["display_orientation"], "portrait")
+        status, _ = await self.call("POST", {"theme": "pink", "display_orientation": "auto"})
+        self.assertEqual(status, 400)
+        self.assertEqual((await self.call())[1]["display_orientation"], "portrait")
+        _, landscape = await self.call("POST", {"theme": "pink", "display_orientation": "landscape"})
+        self.assertEqual(landscape["display_orientation"], "landscape")
+
     async def test_presets_persist_and_custom_selection_keeps_uploaded_asset(self):
-        self.assertEqual(await self.call(), (200, {"theme": "default", "dim": 35, "image_url": None, "has_image": False}))
+        self.assertEqual(await self.call(), (200, {"theme": "default", "dim": 35, "image_url": None, "has_image": False, "display_orientation": "landscape"}))
         for theme in ("elegant", "pink", "floral", "default"):
             status, result = await self.call("POST", {"theme": theme, "dim": 0})
             self.assertEqual((status, result["theme"], result["dim"]), (200, theme, 0))
@@ -108,7 +124,7 @@ class BoothAppearanceTests(unittest.IsolatedAsyncioTestCase):
         for raw in ("broken", json.dumps({"theme": "custom", "dim": 15, "image_filename": "../escape.jpg"}),
                     json.dumps({"theme": "custom", "dim": 15, "image_filename": "booth_background_" + "a" * 32 + ".jpg"})):
             config.write_text(raw)
-            self.assertEqual((await self.call())[1], {"theme": "default", "dim": 35, "image_url": None, "has_image": False})
+            self.assertEqual((await self.call())[1], {"theme": "default", "dim": 35, "image_url": None, "has_image": False, "display_orientation": "landscape"})
             self.assertEqual(config.read_text(), raw)
         _, result = await self.upload()
         (self.directory / result["image_url"].split("/")[-1]).write_bytes(b"corrupted image")
@@ -139,5 +155,5 @@ class BoothAppearanceTests(unittest.IsolatedAsyncioTestCase):
         path = self.directory / result["image_url"].split("/")[-1]
         path.write_bytes(path.read_bytes()[:-20])
         config = (self.directory / "booth_appearance.json").read_bytes()
-        self.assertEqual((await self.call())[1], {"theme": "default", "dim": 35, "image_url": None, "has_image": False})
+        self.assertEqual((await self.call())[1], {"theme": "default", "dim": 35, "image_url": None, "has_image": False, "display_orientation": "landscape"})
         self.assertEqual((self.directory / "booth_appearance.json").read_bytes(), config)

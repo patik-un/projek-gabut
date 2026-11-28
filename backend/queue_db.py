@@ -146,6 +146,7 @@ def init_db():
         CREATE INDEX IF NOT EXISTS idx_upload_history_dedupe
         ON upload_history(dedupe_key, uploaded_at)
     """)
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_upload_history_queue ON upload_history(queue_id)")
 
     conn.commit()
     conn.close()
@@ -216,6 +217,8 @@ def add_to_queue(
         drive_folder_id=drive_folder_id,
         source=source
     )
+    # Distinct files in one delivery each need their own Drive acknowledgement.
+    dedupe_params = (dedupe_key, source == 'photobooth' and status == 'staged', file_path)
 
     with lock:
         conn = sqlite3.connect(DB_FILE, check_same_thread=False)
@@ -225,9 +228,9 @@ def add_to_queue(
         cur.execute("""
             SELECT id, status
             FROM queue
-            WHERE dedupe_key = ?
+            WHERE dedupe_key = ? AND (NOT ? OR file_path = ?)
             LIMIT 1
-        """, (dedupe_key,))
+        """, dedupe_params)
 
         existing = cur.fetchone()
 
@@ -239,7 +242,11 @@ def add_to_queue(
             print(f"   File     : {file_path}")
             return existing[0]
 
-        cur.execute("SELECT queue_id FROM upload_history WHERE dedupe_key = ? ORDER BY id DESC LIMIT 1", (dedupe_key,))
+        cur.execute("""
+            SELECT queue_id FROM upload_history
+            WHERE dedupe_key = ? AND (NOT ? OR file_path = ?)
+            ORDER BY id DESC LIMIT 1
+        """, dedupe_params)
         completed = cur.fetchone()
         if completed:
             conn.close()
@@ -487,17 +494,25 @@ def mark_done(queue_id, drive_file_id=None):
 
     conn.commit()
     conn.close()
+    return row[4] if row else None
 
 
 def complete_uploaded_job(queue_id, file_path, drive_file_id):
     # A durable success record must precede irreversible cleanup.
-    mark_done(queue_id, drive_file_id=drive_file_id)
+    source = mark_done(queue_id, drive_file_id=drive_file_id)
+    if source is None:
+        return False
+    if source == 'photobooth':
+        from delivery_jobs import is_photobooth_storage_path, is_staged_delivery_file
+        if is_photobooth_storage_path(file_path) or is_staged_delivery_file(queue_id, file_path):
+            return True
     try:
         os.remove(file_path)
     except FileNotFoundError:
         pass
     except OSError as error:
         print(f"⚠️ Upload berhasil; cleanup file ditunda: {error}")
+    return False
 
 
 # =========================
@@ -693,6 +708,8 @@ def get_next():
 def upload_worker():
 
     print(f"🔥 Worker started: {threading.current_thread().name}")
+    from delivery_jobs import process_pending_deliveries, prune_uploaded_deliveries
+    next_cleanup = 0
 
     while system_running:
         queue_id = None
@@ -706,7 +723,9 @@ def upload_worker():
             # Large uploads can easily take more than 30 seconds.
             recover_dead_jobs(900)
 
-            from delivery_jobs import process_pending_deliveries
+            if time.monotonic() >= next_cleanup:
+                next_cleanup = time.monotonic() + 10
+                prune_uploaded_deliveries()
             process_pending_deliveries()
             item = get_next()
 
@@ -739,11 +758,12 @@ def upload_worker():
             )
 
             # =========================
-            # SUCCESS → DELETE FILE
+            # SUCCESS → RECORD UPLOAD
             # =========================
             if file_id:
 
-                complete_uploaded_job(queue_id, file_path, file_id)
+                if complete_uploaded_job(queue_id, file_path, file_id):
+                    next_cleanup = 0
 
                 print("✅ QUEUE UPLOAD DONE")
                 print(f"   Queue ID : {queue_id}")

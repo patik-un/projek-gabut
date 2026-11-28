@@ -39,16 +39,17 @@ if errorlevel 1 goto :failed
 call npm test
 if errorlevel 1 goto :failed
 
-REM ---- 3. Prepare Backend Seed Data ----
+REM ---- 3. Publish Windows camera bridge ----
 echo.
-echo [3/4] Preparing backend seed data...
-node scripts\prepare-tauri-backend.mjs
+echo [3/4] Building Canon FC.SDK bridge for Windows x64...
+set "EVENT_BOOTH_FCSDK_PUBLISH_DIR=%~dp0.build\event-booth-fcsdk"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\publish-windows-camera-bridge.ps1
 if errorlevel 1 goto :failed
 
 REM ---- 4. Build Tauri NSIS Installer ----
 echo.
 echo [4/4] Building Windows installer...
-call npm run tauri build -- --bundles nsis
+call npm run tauri build -- --bundles nsis --config src-tauri/tauri.ci.conf.json
 if errorlevel 1 goto :failed
 
 echo.

@@ -76,3 +76,97 @@ class DeliveryJobsTest(unittest.TestCase):
             with patch.object(jobs, 'create_drive_folder') as create_again:
                 self.assertEqual(jobs.process_delivery(job), result)
             create_again.assert_not_called()
+
+
+class DeliveryRetentionTest(unittest.TestCase):
+    def setUp(self):
+        import delivery_jobs
+        import queue_db
+
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.directory = Path(folder)
+        self.strips = self.directory / 'photobooth_strips'
+        self.strips.mkdir()
+        self.enterContext(patch.object(queue_db, 'DB_FILE', str(self.directory / 'queue.db')))
+        self.enterContext(patch.object(delivery_jobs, 'PHOTOBOOTH_STRIP_DIR', str(self.strips)))
+        self.jobs = delivery_jobs
+        self.queue = queue_db
+
+    def stage(self, number, gif_count=0):
+        strip = self.strips / f'strip-{number}.jpg'
+        strip.write_bytes(b'photo')
+        attachments = [self.strips / f'animation-{number}-{index}.gif' for index in range(gif_count)]
+        for attachment in attachments:
+            attachment.write_bytes(b'gif')
+        job_id = self.jobs.stage_delivery(f'job-{number}', 'parent', '', str(strip), [str(path) for path in attachments])
+        result = self.jobs.process_delivery(job_id, create_folder=lambda name, **_: {'id': name})
+        return [(strip, result['queue_id']), *zip(attachments, result['gif_queue_ids'])]
+
+    def upload(self, file):
+        path, queue_id = file
+        self.queue.complete_uploaded_job(queue_id, str(path), f'drive-{queue_id}')
+
+    def test_default_limit_keeps_ten_newest_uploaded_results(self):
+        sessions = [self.stage(number) for number in range(11)]
+        for (file,) in sessions[:10]:
+            self.upload(file)
+        self.assertTrue(sessions[0][0][0].exists())
+
+        self.upload(sessions[10][0])
+        self.jobs.prune_uploaded_deliveries()
+        self.assertEqual(sorted(self.strips.iterdir()), sorted(session[0][0] for session in sessions[1:]))
+
+    def test_pending_or_failed_gif_protects_the_whole_session(self):
+        self.jobs.set_delivery_retention_limit(1)
+        old_strip, old_gif = self.stage(1, gif_count=1)
+        (new_strip,) = self.stage(2)
+        self.upload(old_strip)
+        self.queue.increase_retry(old_gif[1], 1, force_failed=True)
+        self.upload(new_strip)
+        self.jobs.prune_uploaded_deliveries()
+        self.assertEqual(set(self.strips.iterdir()), {old_strip[0], old_gif[0], new_strip[0]})
+
+        self.queue.retry_failed_queue('photobooth')
+        self.upload(old_gif)
+        self.jobs.prune_uploaded_deliveries()
+        self.assertEqual(list(self.strips.iterdir()), [new_strip[0]])
+
+    def test_equally_encoded_gifs_require_separate_uploads(self):
+        self.jobs.set_delivery_retention_limit(1)
+        strip, first_gif, second_gif = self.stage(1, gif_count=2)
+        (new_strip,) = self.stage(2)
+        self.assertNotEqual(first_gif[1], second_gif[1])
+        for file in (strip, first_gif, new_strip):
+            self.upload(file)
+        self.jobs.prune_uploaded_deliveries()
+        self.assertTrue(second_gif[0].exists())
+
+        self.upload(second_gif)
+        self.jobs.prune_uploaded_deliveries()
+        self.assertEqual(list(self.strips.iterdir()), [new_strip[0]])
+
+    def test_lowering_the_saved_limit_prunes_results_and_zero_disables_cleanup(self):
+        self.jobs.set_delivery_retention_limit(0)
+        (old_file,), (new_file,) = self.stage(1), self.stage(2)
+        for file in (old_file, new_file):
+            self.upload(file)
+        self.jobs.prune_uploaded_deliveries()
+        self.assertEqual(set(self.strips.iterdir()), {old_file[0], new_file[0]})
+
+        self.jobs.set_delivery_retention_limit(1)
+        self.jobs.prune_uploaded_deliveries()
+        self.assertEqual(list(self.strips.iterdir()), [new_file[0]])
+
+    def test_locked_file_is_retried_without_touching_a_print_copy(self):
+        self.jobs.set_delivery_retention_limit(1)
+        (old_file,), (new_file,) = self.stage(1), self.stage(2)
+        for file in (old_file, new_file):
+            self.upload(file)
+        print_copy = self.strips / 'print-copy.jpg'
+        print_copy.write_bytes(b'print')
+        with patch.object(self.jobs.os, 'remove', side_effect=PermissionError('locked')):
+            self.jobs.prune_uploaded_deliveries()
+        self.assertTrue(old_file[0].exists())
+
+        self.jobs.prune_uploaded_deliveries()
+        self.assertEqual(set(self.strips.iterdir()), {new_file[0], print_copy})

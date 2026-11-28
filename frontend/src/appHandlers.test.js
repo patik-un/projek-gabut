@@ -27,6 +27,7 @@ function appHandler(name, context) {
   context.normalizeBoothOperations ??= normalizeBoothOperations;
   context.normalizeCaptureReview ??= normalizeCaptureReview;
   context.captureReviewSettings ??= normalizeCaptureReview();
+  context.captureOnly ??= false;
   context.retakeTarget ??= null;
   context.captureInFlightRef ??= { current: false };
   context.captureSessionRevisionRef ??= { current: 0 };
@@ -573,6 +574,16 @@ test('test printing sends exactly one copy on the configured test paper', async 
   assert.equal(sent.paper_size, '4r');
 });
 
+test("capture-only camera readiness follows USB connection instead of live view", () => {
+  const readiness = globalValue("getCameraCaptureReadiness");
+  const sony = { capabilities: { capture: true, preview: false }, connected: true };
+  assert.equal(readiness(sony, false, false).manual, true);
+  assert.equal(readiness(sony, false, false).automatic, true);
+  assert.equal(readiness({ ...sony, connected: false }, true, true).manual, false);
+  assert.equal(readiness(null, true, false).manual, true);
+  assert.equal(readiness(null, true, false).automatic, false);
+});
+
 test('hidden or expired sessions cannot submit an automatic capture', async () => {
   for (const flags of [{ pageVisible: false }, { sessionTimeExpired: true }]) {
     const capture = appHandler('handleCapture', { ...flags, isCapturing: false, backendReady: true,
@@ -894,7 +905,7 @@ function autoCaptureContext(overrides = {}) {
   const context = sessionContext();
   Object.assign(context, { activeView: 'photobooth', photoboothStep: 3, captures: [{}], photoboothCaptureCount: 1,
     showResult: true, retakeTarget: null, isCapturing: false, pageVisible: true, sessionTimeExpired: false,
-    cameraActive: true, cameraPreviewReady: true, sessionTiming: { initialCountdown: 3, nextCountdown: 3 }, ...overrides });
+    autoCameraReady: true, sessionTiming: { initialCountdown: 3, nextCountdown: 3 }, ...overrides });
   context.window = { setTimeout() { context.scheduled = true; }, clearTimeout() {} };
   return context;
 }
@@ -976,11 +987,18 @@ test('live camera remains mounted while showing the captured photo for review', 
   const code=transformSync(`(${source.slice(frame.start,frame.end)})`,{loader:'jsx',jsxFactory:'React.createElement',jsxFragment:'React.Fragment'}).code;
   const context={React,showResult:true,latestCapture:{image_url:'http://test/photo.jpg',filename:'photo.jpg'},streamVersion:1,
     attachCameraVideoElement(){},cameraPreviewSource:'browser',handleBrowserCameraReady(){},handleBackendCameraLoad(){},handleBackendCameraError(){},
-    backendReady:true,API_URL:'http://test',cameraActive:true,captures:[{}],photoboothCaptureCount:1,retakeTarget:null,
+    backendReady:true,API_URL:'http://test',cameraActive:true,captureOnly:false,captures:[{}],photoboothCaptureCount:1,retakeTarget:null,
     autoCaptureReady:false,autoCaptureCountdown:null};
   const html=renderToStaticMarkup(vm.runInNewContext(code,context));
   assert.match(html,/<video/,'review must not detach the playing camera and reset readiness');
   assert.match(html,/capture-result-photo/);
+  assert.doesNotMatch(html,/Ketuk untuk fokus/);
+  Object.assign(context, { showResult: false, photoboothAdminSettings: { tapAutofocus: true },
+    selectedCameraProvider: { capabilities: { autofocus: true } }, cameraPreviewReady: true,
+    isAutofocusing: false, isCapturing: false, handlePreviewAutofocus() {} });
+  assert.match(renderToStaticMarkup(vm.runInNewContext(code, context)),/Ketuk untuk fokus/);
+  context.selectedCameraProvider.capabilities.autofocus = false;
+  assert.doesNotMatch(renderToStaticMarkup(vm.runInNewContext(code, context)),/Ketuk untuk fokus/);
 });
 
 test('Oto retake restarts configured countdown at the session photo limit and replaces that photo', async () => {

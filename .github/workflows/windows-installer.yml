@@ -15,6 +15,7 @@ on:
     branches:
       - main
       - master
+      - 'codex/release-*'
 
 permissions:
   contents: read
@@ -35,6 +36,19 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: frontend/package-lock.json
+
+      - name: Checkout FC.SDK 4.0
+        uses: actions/checkout@v4
+        with:
+          repository: SharpAstro/FC.SDK
+          ref: 41d8fbae3917f487df5d1a5e7a75ea7ca06045ea
+          path: .build/FC.SDK
+          persist-credentials: false
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -89,6 +103,16 @@ jobs:
             Write-Host "GOOGLE_CLIENT_SECRETS_JSON is empty; Drive login will need secrets supplied another way."
           }
 
+      - name: Publish FC.SDK bridge for Windows x64
+        shell: pwsh
+        run: |
+          $source = (Resolve-Path .build/FC.SDK).Path
+          $output = Join-Path $env:RUNNER_TEMP 'event-booth-fcsdk'
+          $env:NUGET_PACKAGES = Join-Path $env:RUNNER_TEMP 'fcsdk-packages'
+          $env:EVENT_BOOTH_FCSDK_PUBLISH_DIR = $output
+          ./frontend/scripts/publish-windows-camera-bridge.ps1 -Source $source
+          "EVENT_BOOTH_FCSDK_PUBLISH_DIR=$output" >> $env:GITHUB_ENV
+
       - name: Build Windows installer
         working-directory: frontend
         shell: pwsh
@@ -104,7 +128,10 @@ jobs:
 
       - name: Smoke test packaged Windows backend
         shell: pwsh
-        run: ./frontend/scripts/smoke-windows-backend.ps1
+        run: |
+          $installer = Get-ChildItem frontend/src-tauri/target/release/bundle/nsis -Recurse -Filter '*.exe' | Select-Object -First 1
+          if (!$installer) { throw 'NSIS installer not found' }
+          ./frontend/scripts/smoke-windows-backend.ps1 -InstallerPath $installer.FullName
 
       - name: Upload installer artifact
         uses: actions/upload-artifact@v4

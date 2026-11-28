@@ -5,12 +5,23 @@ import sys
 import os
 import subprocess
 import atexit
+
+# Pastikan folder backend sentiasa ada dalam sys.path supaya semua modul lokal
+# (termasuk `api`, `detect`, `queue_db`, dll.) boleh diimport tanpa mengira
+# dari mana skrip ini dijalankan.
+_BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
+if _BACKEND_DIR not in sys.path:
+    sys.path.insert(0, _BACKEND_DIR)
+
+if __name__ == "__main__" and sys.argv[1:2] == ["--canon-edsdk-bridge"]:
+    from camera.canon_edsdk import main as run_canon_bridge
+
+    raise SystemExit(run_canon_bridge(sys.argv[2:]))
+
 import uvicorn
 from runtime_logging import configure_console_output
 
 configure_console_output()
-
-sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 from detect.detect import start_detector
 from queue_db import start_upload_worker
@@ -69,36 +80,21 @@ atexit.register(cleanup_api_server)
 
 
 def start_api_server():
-    global api_process, api_server, api_thread
+    global api_server, api_thread
     api_port = os.environ.get("EVENT_BOOTH_BACKEND_PORT", "8000")
 
-    if getattr(sys, "frozen", False):
-        config = uvicorn.Config(
-            fastapi_app,
-            host="127.0.0.1",
-            port=int(api_port),
-            log_level="info",
-        )
-        api_server = uvicorn.Server(config)
-        api_thread = threading.Thread(
-            target=api_server.run,
-            daemon=True,
-        )
-        api_thread.start()
-        print("✅ API server aktif")
-        return
-
-    api_process = subprocess.Popen([
-        sys.executable,
-        "-m",
-        "uvicorn",
-        "api.server:app",
-        "--host",
-        "127.0.0.1",
-        "--port",
-        api_port
-    ], cwd=os.path.dirname(os.path.abspath(__file__)))
-
+    config = uvicorn.Config(
+        fastapi_app,
+        host="127.0.0.1",
+        port=int(api_port),
+        log_level="info",
+    )
+    api_server = uvicorn.Server(config)
+    api_thread = threading.Thread(
+        target=api_server.run,
+        daemon=True,
+    )
+    api_thread.start()
     print("✅ API server aktif")
 
 

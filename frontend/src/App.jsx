@@ -20,7 +20,7 @@ import { normalizeBoothOperations, formatBoothTime, createPrintTestImage } from 
 import { useBoothClock } from './useBoothClock.js';
 import { normalizeCaptureReview, advanceCaptureReview } from './captureReview.js';
 import { useBoothFullscreen } from './useBoothFullscreen.js';
-import { AdminOperationsTabs, PrintOperationsSettings, TimingOperationsSettings } from './BoothOperationsSettings.jsx';
+import { AdminOperationsTabs, PhotoboothStorageSettings, PrintOperationsSettings, TimingOperationsSettings } from './BoothOperationsSettings.jsx';
 import './BoothOperations.css';
 import BoothAppearanceSettings from './BoothAppearanceSettings.jsx';
 import { useBoothAppearance } from './useBoothAppearance.js';
@@ -28,6 +28,13 @@ import { boothAppearanceStyle } from './boothAppearance.js';
 import './PhotoboothDelivery.css';
 
 const API_URL = "http://127.0.0.1:8000";
+
+const getCameraCaptureReadiness = (provider, cameraActive, previewReady) => {
+  if (provider?.capabilities?.capture && provider.capabilities.preview === false) {
+    return { captureOnly: true, manual: provider.connected === true, automatic: provider.connected === true };
+  }
+  return { captureOnly: false, manual: cameraActive, automatic: cameraActive && previewReady };
+};
 const DEFAULT_WATERMARK_SETTINGS = {
   fit: "manual",
   position: "bottom-right",
@@ -654,6 +661,7 @@ const DEFAULT_PHOTOBOOTH_ADMIN_SETTINGS = {
   defaultStripId: "photobooth-strip-1",
   stripSettings: {},
   editEnabled: true,
+  tapAutofocus: false,
   autoPrintEnabled: true,
   outputCompressionEnabled: false,
   outputCompressionQuality: 70,
@@ -896,6 +904,7 @@ const loadPhotoboothAdminSettings = () => {
       defaultStripId: String(parsed.defaultStripId || "photobooth-strip-1"),
       stripSettings: parsed.stripSettings && typeof parsed.stripSettings === "object" ? parsed.stripSettings : {},
       editEnabled: parsed.editEnabled !== false,
+      tapAutofocus: parsed.tapAutofocus === true,
       autoPrintEnabled: parsed.autoPrintEnabled !== false,
       outputCompressionEnabled: parsed.outputCompressionEnabled === true,
       outputCompressionQuality: normalizeCompressionQuality(
@@ -1057,12 +1066,17 @@ const hasMovedCarouselRef = useRef(false);
   const [streamVersion, setStreamVersion] = useState(Date.now());
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraPreviewReady, setCameraPreviewReady] = useState(false);
+  const autofocusInFlightRef = useRef(false);
+  const [isAutofocusing, setIsAutofocusing] = useState(false);
   const [cameraDevices, setCameraDevices] = useState([]);
   const [selectedCameraId, setSelectedCameraId] = useState("");
   const [activeCameraLabel, setActiveCameraLabel] = useState("");
   const [cameraPreviewSource, setCameraPreviewSource] = useState("none");
   const [cameraProvider, setCameraProvider] = useState("webcam");
   const [cameraProviders, setCameraProviders] = useState([]);
+  const selectedCameraProvider = cameraProviders.find((provider) => provider.id === cameraProvider);
+  const { captureOnly, manual: manualCaptureReady, automatic: autoCameraReady } =
+    getCameraCaptureReadiness(selectedCameraProvider, cameraActive, cameraPreviewReady);
   const [status, setStatus] = useState("Menunggu kamera...");
   const [captures, setCaptures] = useState([]);
   const [photoQueue, setPhotoQueue] = useState([]);
@@ -1776,16 +1790,18 @@ const hasMovedCarouselRef = useRef(false);
     ? Math.max(220, Math.min(viewportHeight * 0.54, viewportHeight - 250))
     : Math.max(280, Math.min(820, viewportHeight - 250));
   const capturePhotoboothPreviewStyle = activeStripPreviewStyle;
-  const editPhotoboothPreviewStyle = photoboothPreviewUsesUploadedTemplate
-    ? getPreviewFrameStyle(
-        activePhotoboothTemplate.width * (doubleStripEnabled ? 2 : 1),
-        activePhotoboothTemplate.height,
-        920,
-        editPreviewMaxHeight
-      )
-    : doubleStripEnabled
-      ? { aspectRatio: `${activePaperConfig.width} / ${activePaperConfig.height}` }
-      : activeStripPreviewStyle;
+  const editStripWidth = photoboothPreviewUsesUploadedTemplate
+    ? activePhotoboothTemplate.width * (doubleStripEnabled ? 2 : 1)
+    : doubleStripEnabled ? activePaperConfig.width : activeStripBaseWidth;
+  const editStripHeight = photoboothPreviewUsesUploadedTemplate
+    ? activePhotoboothTemplate.height
+    : doubleStripEnabled ? activePaperConfig.height : activeStripBaseHeight;
+  const editStripAspectRatio = `${editStripWidth} / ${editStripHeight}`;
+  const editPhotoboothPreviewStyle = boothAppearance.appearance.display_orientation === "portrait"
+    ? { aspectRatio: editStripAspectRatio, "--studio-strip-ratio": editStripWidth / editStripHeight }
+    : photoboothPreviewUsesUploadedTemplate
+      ? getPreviewFrameStyle(editStripWidth, editStripHeight, 920, editPreviewMaxHeight)
+      : { aspectRatio: editStripAspectRatio };
   const getPhotoboothTemplateSlotStyle = (slot) =>
     photoboothPreviewUsesUploadedTemplate
       ? {
@@ -2757,7 +2773,7 @@ const hasMovedCarouselRef = useRef(false);
     const isOtoMode = (photoboothAdminSettings.mode || "oto") === "oto";
     const captureStepNum = isOtoMode ? 3 : 2;
 
-    if (activeView !== "photobooth" || photoboothStep !== captureStepNum || !backendReady) {
+    if (activeView !== "photobooth" || photoboothStep !== captureStepNum || !backendReady || captureOnly) {
       if (backendReady) {
         fetch(`${API_URL}/camera/stop`, {
           method: "POST",
@@ -2778,19 +2794,63 @@ const hasMovedCarouselRef = useRef(false);
         method: "POST",
       });
     };
-  }, [activeView, backendReady, photoboothStep, photoboothAdminSettings.mode, cameraProvider]);
+  }, [activeView, backendReady, photoboothStep, photoboothAdminSettings.mode, cameraProvider, captureOnly]);
 
   useEffect(() => {
     if (!backendReady) return;
-    let cancelled = false;
-    requestBackendJson(`${API_URL}/camera/providers`).then((data) => {
-      if (!cancelled) {
-        setCameraProvider(data.selected || "webcam");
-        setCameraProviders(data.providers || []);
+    const controller = new AbortController();
+    let timer;
+    const loadProviders = async () => {
+      try {
+        const data = await requestBackendJson(`${API_URL}/camera/providers`, {
+          signal: controller.signal, timeoutMs: 12000,
+        });
+        if (!controller.signal.aborted) {
+          setCameraProvider(data.selected || "webcam");
+          setCameraProviders(data.providers || []);
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          console.warn("Status provider kamera gagal dibaca", error);
+          timer = window.setTimeout(loadProviders, 3000);
+        }
       }
-    }).catch((error) => console.warn("Status provider kamera gagal dibaca", error));
-    return () => { cancelled = true; };
+    };
+    void loadProviders();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
   }, [backendReady]);
+
+  useEffect(() => {
+    const usbCaptureStep = photoboothAdminSettings.mode === "oto" ? 3 : 2;
+    if (!backendReady || !captureOnly || isCapturing || showResult ||
+        activeView !== "photobooth" || photoboothStep !== usbCaptureStep) return;
+
+    const controller = new AbortController();
+    let timer;
+    const checkCamera = async () => {
+      try {
+        const data = await requestBackendJson(`${API_URL}/camera/providers`, {
+          signal: controller.signal, timeoutMs: 10000,
+        });
+        if (!controller.signal.aborted && data.selected === cameraProvider) {
+          setCameraProviders(data.providers || []);
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) console.warn("Status kamera USB gagal dibaca", error);
+      } finally {
+        if (!controller.signal.aborted) timer = window.setTimeout(checkCamera, 3000);
+      }
+    };
+    void checkCamera();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [activeView, backendReady, cameraProvider, captureOnly, isCapturing,
+    photoboothAdminSettings.mode, photoboothStep, showResult]);
 
   useEffect(() => {
     if (
@@ -3173,6 +3233,7 @@ const hasMovedCarouselRef = useRef(false);
     setAutoCaptureCountdown(null);
     setAutoCaptureLabel("Mengambil...");
     setStatus(retakeTarget ? `Mengulang Foto ${captures.length}...` : automatic ? `Mengambil Foto ${captures.length + 1} otomatis...` : "Mengambil foto...");
+    let shutterSucceeded = false;
 
     try {
       const cameraFrame = cameraProvider === "webcam" ? captureBrowserCameraFrame() : null;
@@ -3194,6 +3255,7 @@ const hasMovedCarouselRef = useRef(false);
         throw new Error(data.message || "Gagal mengambil foto");
       }
 
+      shutterSucceeded = true;
       if (sessionRevision !== captureSessionRevisionRef.current) return false;
       setStatus(retakeTarget ? 'Foto ulang tersimpan' : `Foto ${captures.length + 1} tersimpan`);
       const nextCaptureCount = captures.length + (retakeTarget ? 0 : 1);
@@ -3218,6 +3280,11 @@ const hasMovedCarouselRef = useRef(false);
       return true;
     } catch (error) {
       if (sessionRevision !== captureSessionRevisionRef.current) return false;
+      if (captureOnly && !shutterSucceeded) {
+        setCameraProviders((providers) => providers.map((provider) => provider.id === cameraProvider
+          ? { ...provider, connected: false, message: error.message || "Gagal mengambil foto" }
+          : provider));
+      }
       if (retakeTarget) {
         setRetakeTarget(null);
         setCaptureReviewRemaining(captureReviewSettings.seconds * 1000);
@@ -3229,6 +3296,24 @@ const hasMovedCarouselRef = useRef(false);
       captureInFlightRef.current = false;
       setIsCapturing(false);
       window.setTimeout(() => setStatus(""), 2500);
+    }
+  };
+
+  const handlePreviewAutofocus = async () => {
+    if (autofocusInFlightRef.current || captureInFlightRef.current) return;
+    autofocusInFlightRef.current = true;
+    setIsAutofocusing(true);
+    try {
+      await requestBackendJson(`${API_URL}/camera/autofocus`, {
+        method: "POST",
+        timeoutMs: 12000,
+      });
+      setStatus("Perintah autofokus dikirim ke kamera.");
+    } catch (error) {
+      setStatus(error.message || "Autofokus gagal.");
+    } finally {
+      autofocusInFlightRef.current = false;
+      setIsAutofocusing(false);
     }
   };
 
@@ -3376,11 +3461,12 @@ const hasMovedCarouselRef = useRef(false);
       return () => window.clearTimeout(nextStepTimer);
     }
 
-    if (!pageVisible || sessionTimeExpired || !backendReady || isCapturing || !cameraActive || !cameraPreviewReady) {
+    if (!pageVisible || sessionTimeExpired || !backendReady || isCapturing || !autoCameraReady) {
       clearAutoCaptureTimers();
+      setAutoCaptureReady(false);
       setAutoCaptureCountdown(null);
       setAutoCaptureLabel(
-        !cameraActive || !cameraPreviewReady
+        !autoCameraReady
           ? "Menunggu kamera aktif"
           : "Menunggu sistem siap"
       );
@@ -3436,8 +3522,7 @@ const hasMovedCarouselRef = useRef(false);
   }, [
     activeView,
     backendReady,
-    cameraActive,
-    cameraPreviewReady,
+    autoCameraReady,
     captures.length,
     isCapturing,
     photoboothAdminSettings.editEnabled,
@@ -6976,7 +7061,7 @@ const hasMovedCarouselRef = useRef(false);
 
   if (!adminUser) {
     return (
-      <div className="app app-gate">
+      <div className="app app-gate" data-app-orientation={boothAppearance.appearance.display_orientation}>
         <main className="app-gate-view">
           <section className="admin-login-card app-login-card">
             <img
@@ -7018,7 +7103,7 @@ const hasMovedCarouselRef = useRef(false);
 
   if (!startupComplete) {
     return (
-      <div className="app app-gate">
+      <div className="app app-gate" data-app-orientation={boothAppearance.appearance.display_orientation}>
         <main className="app-gate-view">
           <section className="startup-card premium-startup-card">
             <div className="startup-card-header">
@@ -7115,6 +7200,7 @@ const hasMovedCarouselRef = useRef(false);
   const themedBooth = activeView === "photobooth" && boothAppearance.appearance.theme !== "default";
   return (
     <div className={`app${activeView === "photobooth" ? " booth-active" : ""}${boothFullscreen.fullscreen && activeView === "photobooth" ? " booth-fullscreen" : ""}${themedBooth ? " booth-themed" : ""}`}
+      data-app-orientation={boothAppearance.appearance.display_orientation}
       data-booth-theme={themedBooth ? boothAppearance.appearance.theme : undefined}
       style={themedBooth ? boothAppearanceStyle(boothAppearance.appearance, API_URL) : undefined}>
       {themedBooth && <div className="booth-backdrop" aria-hidden="true"><div className="booth-backdrop-dim" /></div>}
@@ -7355,6 +7441,9 @@ const hasMovedCarouselRef = useRef(false);
                       >
                         {visiblePhotoboothStripOptions.map((strip) => {
                           const isSelected = strip.id === selectedPhotoboothStrip?.id;
+                          const paperSize = photoboothAdminSettings.stripSettings?.[strip.id]?.paper_size ||
+                            photoboothAdminSettings.paperSize;
+                          const stripSize = getStripBaseSize(strip.pose_count, paperSize);
 
                           return (
                             <button
@@ -7382,7 +7471,8 @@ const hasMovedCarouselRef = useRef(false);
                                   </span>
                                 )}
                               </div>
-                              <div className="strip-carousel-artboard">
+                              <div className="strip-carousel-artboard"
+                                style={{ "--strip-picker-ratio": stripSize.width / stripSize.height }}>
                                 {strip.image_url ? (
                                   <img
                                     src={strip.image_url}
@@ -7648,7 +7738,7 @@ const hasMovedCarouselRef = useRef(false);
                         onLoadedData={handleBrowserCameraReady}
                         onPlaying={handleBrowserCameraReady}
                       />
-                      {backendReady && cameraPreviewSource !== "browser" && (
+                      {backendReady && !captureOnly && cameraPreviewSource !== "browser" && (
                         <img
                           className="capture-live-camera"
                           src={`${API_URL}/camera-stream?v=${streamVersion}`}
@@ -7658,8 +7748,22 @@ const hasMovedCarouselRef = useRef(false);
                           onError={handleBackendCameraError}
                         />
                       )}
-                      {!cameraActive && !showResult && (
-                        <div className="capture-camera-empty">Kamera belum aktif</div>
+                      {!showResult && backendReady && photoboothAdminSettings.tapAutofocus &&
+                        selectedCameraProvider?.capabilities?.autofocus === true &&
+                        cameraPreviewReady && (
+                        <button type="button" className="capture-autofocus"
+                          onClick={handlePreviewAutofocus} disabled={isAutofocusing || isCapturing}>
+                          <span>{isAutofocusing ? "Meminta autofokus…" : "Ketuk untuk fokus"}</span>
+                        </button>
+                      )}
+                      {(captureOnly || !cameraActive) && !showResult && (
+                        <div className="capture-camera-empty">
+                          {captureOnly
+                            ? manualCaptureReady
+                              ? "Kamera siap mengambil foto. Live view tidak tersedia."
+                              : selectedCameraProvider?.message || "Kamera USB belum terhubung"
+                            : "Kamera belum aktif"}
+                        </div>
                       )}
                       {showResult && latestCapture && (
                         <img
@@ -7711,7 +7815,7 @@ const hasMovedCarouselRef = useRef(false);
                         type="button"
                         className="upload-button compact"
                         onClick={() => handleCapture({ automatic: false })}
-                        disabled={isCapturing || !cameraActive}
+                        disabled={isCapturing || !manualCaptureReady}
                         style={{ background: "#4fb286", color: "#08110c", fontWeight: "800" }}
                       >
                         {isCapturing ? "Mengambil Foto..." : "📸 Ambil Foto"}
@@ -10029,6 +10133,10 @@ onPointerMove={onEditCropPointerMove}
                 </div>
               </section>
 
+              <div hidden={adminTab !== 'photobooth'}>
+                <PhotoboothStorageSettings apiUrl={API_URL} backendReady={backendReady} />
+              </div>
+
               <div hidden={adminTab !== 'strip'}><PhotoboothEditorAdmin settings={editorCatalog} apiUrl={API_URL} onSaved={commitEditorCatalog} onUpdateBusy={setEditorUpdateBusy}
                 error={editorCatalogError} onRetry={() => setEditorCatalogReload((value) => value + 1)} /></div>
 
@@ -10519,6 +10627,17 @@ onPointerMove={onEditCropPointerMove}
                       ))}
                     </select>
                   </div>
+                  <label className="camera-device-row">
+                    <span>Ketuk live preview untuk fokus</span>
+                    <select value={String(photoboothAdminSettings.tapAutofocus)}
+                      onChange={(event) => setPhotoboothAdminSettings((current) => ({
+                        ...current, tapAutofocus: event.target.value === "true",
+                      }))}>
+                      <option value="false">Nonaktif</option>
+                      <option value="true">Aktif</option>
+                    </select>
+                  </label>
+                  <p className="booth-setting-help">Tersedia pada kamera FC.SDK yang mendukung autofokus live view. Kamera memakai area fokus yang sudah dipilih pada bodi.</p>
                   <div className="camera-device-row">
                     <span>Perangkat</span>
                     <select

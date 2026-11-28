@@ -72,3 +72,6 @@ backend/camera/native/*/vendor/
 /analyze_jsx.py
 /skill_creation_todo.md
 /tauri-baseline-scenario.md
+/.build/
+/backend/camera/native/fcsdk/bin/
+/backend/camera/native/fcsdk/obj/

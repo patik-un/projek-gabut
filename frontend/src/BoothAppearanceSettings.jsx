@@ -11,9 +11,15 @@ export default function BoothAppearanceSettings({ apiUrl, backendReady, appearan
   return <section className="admin-card booth-appearance-card">
     <div className="template-panel-header"><div><h2>Tampilan Photobooth</h2>
       <span>Pilih suasana untuk acara pernikahan Anda.</span></div></div>
-    <p className="booth-appearance-help">Tema berlaku dari halaman awal sampai hasil photobooth dan fullscreen. Tampilan foto dan hasil cetak tetap mengikuti desain strip.</p>
+    <p className="booth-appearance-help">Orientasi layar berlaku di seluruh aplikasi. Tema berlaku selama sesi photobooth, termasuk fullscreen.</p>
     <fieldset className="booth-appearance-fields" disabled={locked}>
-      <legend className="booth-appearance-legend">Tema background</legend>
+      <legend className="booth-appearance-legend">Orientasi & tema</legend>
+      <label className="booth-display-control">Orientasi layar aplikasi
+        <select value={draft.display_orientation} onChange={event => select({ display_orientation: event.target.value })}>
+          <option value="landscape">Landscape (mendatar)</option>
+          <option value="portrait">Portrait (tegak)</option>
+        </select>
+      </label>
       <div className="booth-theme-choices">
         {BOOTH_APPEARANCE_THEMES.map(theme => <button key={theme.id} type="button" aria-pressed={draft.theme === theme.id}
           className={`booth-theme-choice${draft.theme === theme.id ? ' selected' : ''}`} onClick={() => select({ theme: theme.id })}>
@@ -37,12 +43,13 @@ export default function BoothAppearanceSettings({ apiUrl, backendReady, appearan
               const file = event.target.files?.[0]; event.target.value = ''; setMessage('');
               if (await uploadFile(file, draft.dim)) setMessage('Gambar tersimpan dan sudah dipakai di photobooth.');
             }} /></label>
-          <p className="booth-appearance-help">Maksimal 8 MB. Gunakan gambar mendatar untuk layar landscape. Gambar yang berhasil diunggah langsung disimpan dan diterapkan.</p>
+          <p className="booth-appearance-help">Maksimal 8 MB. Sesuaikan bentuk gambar dengan orientasi layar. Gambar yang berhasil diunggah langsung disimpan dan diterapkan.</p>
           <button type="button" className="upload-button compact" onClick={async () => {
             setMessage(''); if (await save(draft)) setMessage('Tampilan photobooth tersimpan.');
           }}>Gunakan tampilan</button>
         </div>
-        <div className="booth-appearance-preview" style={boothAppearanceStyle(draft, apiUrl)} aria-label="Pratinjau background photobooth">
+        <div className="booth-appearance-preview" data-booth-orientation={draft.display_orientation}
+          style={boothAppearanceStyle(draft, apiUrl)} aria-label="Pratinjau tampilan photobooth">
           <div className="booth-preview-dim" />
           <div className="booth-preview-card"><span>WEDDING PHOTOBOOTH</span><strong>Rayakan momen bahagia</strong><span className="booth-preview-button">Mulai Foto</span></div>
         </div>

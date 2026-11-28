@@ -46,4 +46,17 @@ if (process.platform === "darwin") {
   }
 }
 
+const fcsdkPublishDirectory = process.env.EVENT_BOOTH_FCSDK_PUBLISH_DIR;
+if (process.platform === "win32") {
+  if (!fcsdkPublishDirectory) {
+    throw new Error("Jalankan publish-windows-camera-bridge.ps1 dan atur EVENT_BOOTH_FCSDK_PUBLISH_DIR sebelum build Windows.");
+  }
+  for (const required of ["event-booth-fcsdk-bridge.exe", "FC.SDK.dll", "coreclr.dll"]) {
+    if (!existsSync(join(fcsdkPublishDirectory, required))) {
+      throw new Error(`FC.SDK Windows resource tidak lengkap: ${required}`);
+    }
+  }
+  cpSync(fcsdkPublishDirectory, join(destinationRoot, "fcsdk"), { recursive: true });
+}
+
 console.log(`Camera bridges ready at ${destinationRoot}`);

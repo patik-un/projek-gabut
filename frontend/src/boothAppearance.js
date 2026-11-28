@@ -7,17 +7,38 @@ export const BOOTH_APPEARANCE_THEMES = [
 ];
 const THEMES = new Set([...BOOTH_APPEARANCE_THEMES.map(theme => theme.id), 'custom']);
 const validDim = value => Number.isInteger(value) && value >= 0 && value <= 85;
+const BOOTH_TYPOGRAPHY = {
+  default: { font: 'Inter, Arial, sans-serif', light: ['#ffffff', '#f1f1f1', '#e8d9bc'], dark: ['#292520', '#40392f', '#574324'] },
+  elegant: { font: 'Georgia, "Times New Roman", serif', light: ['#fff5df', '#f4e8d0', '#ffe0a3'], dark: ['#342718', '#483724', '#61431a'] },
+  pink: { font: '"Trebuchet MS", Arial, sans-serif', light: ['#fff0f5', '#ffe3ec', '#ffd0e1'], dark: ['#4b2035', '#5b3043', '#712b49'] },
+  floral: { font: 'Palatino, "Palatino Linotype", Georgia, serif', light: ['#fff5ef', '#f2e8e0', '#e1edcf'], dark: ['#303c2a', '#404b38', '#40532d'] },
+};
 export function normalizeBoothAppearance(value) {
   const data = value && typeof value === 'object' ? value : {};
   const image_url = typeof data.image_url === 'string' && /^\/watermark-files\/booth_background_[a-f0-9]{32}\.jpg$/.test(data.image_url) && data.has_image === true
     ? data.image_url : null;
   let theme = THEMES.has(data.theme) ? data.theme : 'default';
   if (theme === 'custom' && !image_url) theme = 'default';
-  return { theme, dim: validDim(data.dim) ? data.dim : 35, image_url, has_image: Boolean(image_url) };
+  return {
+    theme,
+    dim: validDim(data.dim) ? data.dim : 35,
+    image_url,
+    has_image: Boolean(image_url),
+    display_orientation: data.display_orientation === 'portrait' ? 'portrait' : 'landscape',
+  };
 }
 export function boothAppearanceStyle(value, apiUrl = 'http://127.0.0.1:8000') {
   const appearance = normalizeBoothAppearance(value);
+  const typography = BOOTH_TYPOGRAPHY[appearance.theme] || BOOTH_TYPOGRAPHY.elegant;
+  // Uploaded images can contain any colors; keep light lettering with a dark outline.
+  const light = appearance.theme === 'custom' || appearance.theme === 'default' || appearance.dim >= 25;
+  const [heading, text, accent] = typography[light ? 'light' : 'dark'];
   return {
+    '--booth-heading-font': typography.font,
+    '--booth-heading-color': heading,
+    '--booth-text-color': text,
+    '--booth-accent-color': accent,
+    '--booth-text-shadow': light ? '0 1px 2px #000b, 0 2px 8px #0008' : '0 1px 2px #fff8',
     '--booth-background': appearance.theme === 'custom'
       ? `url("${apiUrl.replace(/\/$/, '')}${appearance.image_url}")`
       : BOOTH_APPEARANCE_THEMES.find(theme => theme.id === appearance.theme).background,
@@ -57,7 +78,11 @@ export function createBoothAppearanceController({ request, onChange = () => {}, 
       if (disposed || busy) return false;
       if (value.theme === 'custom' && !current.has_image) { onError('Unggah gambar terlebih dahulu.'); return false; }
       const settings = normalizeBoothAppearance({ ...current, ...value });
-      return mutate('/photobooth/appearance', { theme: settings.theme, dim: settings.dim });
+      return mutate('/photobooth/appearance', {
+        theme: settings.theme,
+        dim: settings.dim,
+        display_orientation: settings.display_orientation,
+      });
     },
     upload(dataBase64, dim = current.dim) {
       return mutate('/photobooth/appearance/image', { data_base64: dataBase64, dim: validDim(dim) ? dim : 35 });
