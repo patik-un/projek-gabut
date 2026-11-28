@@ -39,6 +39,12 @@ remain available for exposure settings.
 
 ## FC.SDK live view
 
+On Windows builds with the bundled FC.SDK bridge, connect one Canon camera over
+USB, close EOS Utility, and select **Canon EOS (FC.SDK)** in **Admin → Kamera**.
+The bundled bridge includes its .NET runtime and uses the Windows Portable
+Devices driver. **Canon EOS** is also available for existing EDSDK setups.
+
+
 The optional FC.SDK bridge uses USB on macOS or the Windows Portable Devices
 driver on Windows. It supports live view. The capture and settings capabilities
 are reported as unavailable while those flows are being validated on hardware.

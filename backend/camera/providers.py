@@ -493,6 +493,16 @@ class CameraProviderManager:
                 persistent=True,
             ),
         }
+        if sys.platform == "win32" and os.environ.get("EVENT_BOOTH_BUNDLED_FCSDK_BRIDGE", "").strip():
+            self.providers["canon_fcsdk"] = NativeSdkBridgeProvider(
+                "canon_fcsdk",
+                "Canon EOS (FC.SDK)",
+                "FC.SDK",
+                "EVENT_BOOTH_BUNDLED_FCSDK_BRIDGE",
+                "event-booth-fcsdk-bridge.exe",
+                persistent=True,
+                retry_preview=True,
+            )
         if sys.platform == "darwin":
             self.providers[SonyA6000Provider.id] = SonyA6000Provider()
         self.lock = threading.Lock()

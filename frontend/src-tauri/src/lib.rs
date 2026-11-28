@@ -36,6 +36,7 @@ struct BackendProcess {
     executable_path: PathBuf,
     backend_dir: PathBuf,
     sony_bridge: Option<PathBuf>,
+    fcsdk_bridge: Option<PathBuf>,
     app_version: String,
     debug_backend: bool,
     api_token: String,
@@ -281,6 +282,10 @@ fn spawn_backend(state: &BackendProcess) -> Result<std::process::Child, String> 
         }
     }
 
+    if let Some(fcsdk_bridge) = &state.fcsdk_bridge {
+        command.env("EVENT_BOOTH_BUNDLED_FCSDK_BRIDGE", fcsdk_bridge);
+    }
+
     configure_backend_parent(&mut command, state.debug_backend);
     configure_backend_process(&mut command);
 
@@ -441,6 +446,16 @@ pub fn run() {
                     .join("camera-bridges/sony/event-booth-sony-crsdk-bridge")
             };
 
+            let fcsdk_bridge = if cfg!(windows) && !cfg!(debug_assertions) {
+                let path = app.path()
+                    .resource_dir()
+                    .map_err(|error| app_err!("Resource path: {}", error))?
+                    .join("camera-bridges/fcsdk/event-booth-fcsdk-bridge.exe");
+                path.is_file().then_some(path)
+            } else {
+                None
+            };
+
             clear_backend_lock(&data_dir);
 
             app.manage(BackendProcess {
@@ -449,6 +464,7 @@ pub fn run() {
                 executable_path: python_path,
                 backend_dir,
                 sony_bridge: Some(sony_bridge),
+                fcsdk_bridge,
                 app_version: app.package_info().version.to_string(),
                 debug_backend: cfg!(debug_assertions),
                 api_token: new_api_token()?,

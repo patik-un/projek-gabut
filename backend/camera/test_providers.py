@@ -162,6 +162,26 @@ class CameraProviderManagerTest(unittest.TestCase):
             self.assertTrue(provider.persistent)
             self.assertEqual(provider.status(probe=False)["sdk"], "FC.SDK")
 
+    def test_packaged_windows_fcsdk_is_a_separate_canon_option(self):
+        directory = Path(self.directory.name)
+        bridge = directory / "event-booth-fcsdk-bridge.exe"
+        bridge.touch()
+        sdk = directory / "camera-sdk"
+        sdk.mkdir()
+        dll = sdk / "EDSDK.dll"
+        dll.touch()
+        with patch("camera.providers.sys.platform", "win32"), patch.dict(
+            os.environ, {"EVENT_BOOTH_BUNDLED_FCSDK_BRIDGE": str(bridge)}, clear=True
+        ):
+            manager = CameraProviderManager(self.directory.name)
+            self.assertEqual(manager.providers["canon_edsdk"].bridge_command()[-2:],
+                             ["--canon-edsdk-bridge", str(dll)])
+            provider = manager.providers["canon_fcsdk"]
+            self.assertEqual(provider.bridge_command(), [str(bridge)])
+            self.assertTrue(provider.status(probe=False)["available"])
+            self.assertTrue(provider.persistent)
+            self.assertTrue(provider.retry_preview)
+
     def test_windows_uses_packaged_canon_worker_when_sdk_is_present(self):
         sdk = os.path.join(self.directory.name, "camera-sdk")
         os.mkdir(sdk)

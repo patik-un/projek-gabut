@@ -61,6 +61,19 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
+      - name: Checkout FC.SDK 4.0
+        uses: actions/checkout@v4
+        with:
+          repository: SharpAstro/FC.SDK
+          ref: 41d8fbae3917f487df5d1a5e7a75ea7ca06045ea
+          path: .build/FC.SDK
+          persist-credentials: false
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
@@ -114,6 +127,23 @@ jobs:
             Write-Host "GOOGLE_CLIENT_SECRETS_JSON is empty; Drive login will need secrets supplied another way."
           }
 
+      - name: Publish FC.SDK bridge for Windows x64
+        shell: pwsh
+        run: |
+          $source = (Resolve-Path .build/FC.SDK).Path
+          $output = Join-Path $env:RUNNER_TEMP 'event-booth-fcsdk'
+          $env:NUGET_PACKAGES = Join-Path $env:RUNNER_TEMP 'fcsdk-packages'
+          dotnet publish backend/camera/native/fcsdk/EventBooth.FcBridge.csproj -c Release -r win-x64 --self-contained true "-p:FcSdkSource=$source" -o $output
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem $output -Filter '*.pdb' | Remove-Item
+          $licenses = New-Item -ItemType Directory -Path (Join-Path $output 'licenses')
+          Copy-Item (Join-Path $source 'src/FC.SDK/license.txt') (Join-Path $licenses 'FC.SDK-MIT.txt')
+          $runtime = Get-ChildItem (Join-Path $env:NUGET_PACKAGES 'microsoft.netcore.app.runtime.win-x64') -Directory | Select-Object -First 1
+          Copy-Item (Join-Path $runtime.FullName 'LICENSE.TXT') (Join-Path $licenses 'dotnet-LICENSE.txt')
+          Copy-Item (Join-Path $runtime.FullName 'THIRD-PARTY-NOTICES.TXT') (Join-Path $licenses 'dotnet-NOTICES.txt')
+          Copy-Item (Join-Path $env:NUGET_PACKAGES 'libusbdotnet/2.2.75/Readme.md') (Join-Path $licenses 'LibUsbDotNet-README.md')
+          "EVENT_BOOTH_FCSDK_PUBLISH_DIR=$output" >> $env:GITHUB_ENV
+
       - name: Build Windows installer
         working-directory: frontend
         shell: pwsh
@@ -139,6 +169,8 @@ jobs:
 
       - name: Smoke test packaged Windows backend
         shell: pwsh
+        env:
+          EVENT_BOOTH_VERIFY_INSTALLED_BRIDGE: ${{ inputs.test_backend_upgrade }}
         run: ./frontend/scripts/smoke-windows-backend.ps1
 
       - name: Upload installer artifact

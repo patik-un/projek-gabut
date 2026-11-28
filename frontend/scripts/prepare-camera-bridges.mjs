@@ -46,4 +46,14 @@ if (process.platform === "darwin" && process.env.EVENT_BOOTH_SKIP_SONY_CRSDK !==
   }
 }
 
+const fcsdkPublishDirectory = process.env.EVENT_BOOTH_FCSDK_PUBLISH_DIR;
+if (process.platform === "win32" && fcsdkPublishDirectory) {
+  for (const required of ["event-booth-fcsdk-bridge.exe", "FC.SDK.dll", "coreclr.dll"]) {
+    if (!existsSync(join(fcsdkPublishDirectory, required))) {
+      throw new Error(`FC.SDK Windows resource tidak lengkap: ${required}`);
+    }
+  }
+  cpSync(fcsdkPublishDirectory, join(destinationRoot, "fcsdk"), { recursive: true });
+}
+
 console.log(`Camera bridges ready at ${destinationRoot}`);
