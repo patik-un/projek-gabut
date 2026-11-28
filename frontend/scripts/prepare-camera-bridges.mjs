@@ -11,7 +11,7 @@ const destinationRoot = join(frontendDir, "src-tauri", "camera-bridges");
 rmSync(destinationRoot, { recursive: true, force: true });
 mkdirSync(destinationRoot, { recursive: true });
 
-if (process.platform === "darwin") {
+if (process.platform === "darwin" && process.env.EVENT_BOOTH_SKIP_SONY_CRSDK !== "1") {
   const sonyRoot = join(projectRoot, "backend", "camera", "native", "sony");
   const result = spawnSync(join(sonyRoot, "build.sh"), [], {
     cwd: projectRoot,
