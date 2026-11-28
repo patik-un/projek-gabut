@@ -1,0 +1,28 @@
+name: Publish signed Windows 0.1.13
+on:
+  push:
+    branches:
+      - 'codex/publish-0.1.13'
+concurrency:
+  group: event-booth-stable-release
+  cancel-in-progress: false
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Publish verified installer and update manifest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          SIGNED_RELEASE="$(cat .github/release-0.1.13.json)" node frontend/scripts/publish-local-update.mjs
