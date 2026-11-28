@@ -20,7 +20,7 @@ import { normalizeBoothOperations, formatBoothTime, createPrintTestImage } from 
 import { useBoothClock } from './useBoothClock.js';
 import { normalizeCaptureReview, advanceCaptureReview } from './captureReview.js';
 import { useBoothFullscreen } from './useBoothFullscreen.js';
-import { AdminOperationsTabs, PrintOperationsSettings, TimingOperationsSettings } from './BoothOperationsSettings.jsx';
+import { AdminOperationsTabs, PhotoboothStorageSettings, PrintOperationsSettings, TimingOperationsSettings } from './BoothOperationsSettings.jsx';
 import './BoothOperations.css';
 import BoothAppearanceSettings from './BoothAppearanceSettings.jsx';
 import { useBoothAppearance } from './useBoothAppearance.js';
@@ -28,6 +28,13 @@ import { boothAppearanceStyle } from './boothAppearance.js';
 import './PhotoboothDelivery.css';
 
 const API_URL = "http://127.0.0.1:8000";
+
+const getCameraCaptureReadiness = (provider, cameraActive, previewReady) => {
+  if (provider?.capabilities?.capture && provider.capabilities.preview === false) {
+    return { captureOnly: true, manual: provider.connected === true, automatic: provider.connected === true };
+  }
+  return { captureOnly: false, manual: cameraActive, automatic: cameraActive && previewReady };
+};
 const DEFAULT_WATERMARK_SETTINGS = {
   fit: "manual",
   position: "bottom-right",
@@ -1063,6 +1070,9 @@ const hasMovedCarouselRef = useRef(false);
   const [cameraPreviewSource, setCameraPreviewSource] = useState("none");
   const [cameraProvider, setCameraProvider] = useState("webcam");
   const [cameraProviders, setCameraProviders] = useState([]);
+  const selectedCameraProvider = cameraProviders.find((provider) => provider.id === cameraProvider);
+  const { captureOnly, manual: manualCaptureReady, automatic: autoCameraReady } =
+    getCameraCaptureReadiness(selectedCameraProvider, cameraActive, cameraPreviewReady);
   const [status, setStatus] = useState("Menunggu kamera...");
   const [captures, setCaptures] = useState([]);
   const [photoQueue, setPhotoQueue] = useState([]);
@@ -2757,7 +2767,7 @@ const hasMovedCarouselRef = useRef(false);
     const isOtoMode = (photoboothAdminSettings.mode || "oto") === "oto";
     const captureStepNum = isOtoMode ? 3 : 2;
 
-    if (activeView !== "photobooth" || photoboothStep !== captureStepNum || !backendReady) {
+    if (activeView !== "photobooth" || photoboothStep !== captureStepNum || !backendReady || captureOnly) {
       if (backendReady) {
         fetch(`${API_URL}/camera/stop`, {
           method: "POST",
@@ -2778,19 +2788,63 @@ const hasMovedCarouselRef = useRef(false);
         method: "POST",
       });
     };
-  }, [activeView, backendReady, photoboothStep, photoboothAdminSettings.mode, cameraProvider]);
+  }, [activeView, backendReady, photoboothStep, photoboothAdminSettings.mode, cameraProvider, captureOnly]);
 
   useEffect(() => {
     if (!backendReady) return;
-    let cancelled = false;
-    requestBackendJson(`${API_URL}/camera/providers`).then((data) => {
-      if (!cancelled) {
-        setCameraProvider(data.selected || "webcam");
-        setCameraProviders(data.providers || []);
+    const controller = new AbortController();
+    let timer;
+    const loadProviders = async () => {
+      try {
+        const data = await requestBackendJson(`${API_URL}/camera/providers`, {
+          signal: controller.signal, timeoutMs: 12000,
+        });
+        if (!controller.signal.aborted) {
+          setCameraProvider(data.selected || "webcam");
+          setCameraProviders(data.providers || []);
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          console.warn("Status provider kamera gagal dibaca", error);
+          timer = window.setTimeout(loadProviders, 3000);
+        }
       }
-    }).catch((error) => console.warn("Status provider kamera gagal dibaca", error));
-    return () => { cancelled = true; };
+    };
+    void loadProviders();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
   }, [backendReady]);
+
+  useEffect(() => {
+    const usbCaptureStep = photoboothAdminSettings.mode === "oto" ? 3 : 2;
+    if (!backendReady || !captureOnly || isCapturing || showResult ||
+        activeView !== "photobooth" || photoboothStep !== usbCaptureStep) return;
+
+    const controller = new AbortController();
+    let timer;
+    const checkCamera = async () => {
+      try {
+        const data = await requestBackendJson(`${API_URL}/camera/providers`, {
+          signal: controller.signal, timeoutMs: 10000,
+        });
+        if (!controller.signal.aborted && data.selected === cameraProvider) {
+          setCameraProviders(data.providers || []);
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) console.warn("Status kamera USB gagal dibaca", error);
+      } finally {
+        if (!controller.signal.aborted) timer = window.setTimeout(checkCamera, 3000);
+      }
+    };
+    void checkCamera();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [activeView, backendReady, cameraProvider, captureOnly, isCapturing,
+    photoboothAdminSettings.mode, photoboothStep, showResult]);
 
   useEffect(() => {
     if (
@@ -3173,6 +3227,7 @@ const hasMovedCarouselRef = useRef(false);
     setAutoCaptureCountdown(null);
     setAutoCaptureLabel("Mengambil...");
     setStatus(retakeTarget ? `Mengulang Foto ${captures.length}...` : automatic ? `Mengambil Foto ${captures.length + 1} otomatis...` : "Mengambil foto...");
+    let shutterSucceeded = false;
 
     try {
       const cameraFrame = cameraProvider === "webcam" ? captureBrowserCameraFrame() : null;
@@ -3194,6 +3249,7 @@ const hasMovedCarouselRef = useRef(false);
         throw new Error(data.message || "Gagal mengambil foto");
       }
 
+      shutterSucceeded = true;
       if (sessionRevision !== captureSessionRevisionRef.current) return false;
       setStatus(retakeTarget ? 'Foto ulang tersimpan' : `Foto ${captures.length + 1} tersimpan`);
       const nextCaptureCount = captures.length + (retakeTarget ? 0 : 1);
@@ -3218,6 +3274,11 @@ const hasMovedCarouselRef = useRef(false);
       return true;
     } catch (error) {
       if (sessionRevision !== captureSessionRevisionRef.current) return false;
+      if (captureOnly && !shutterSucceeded) {
+        setCameraProviders((providers) => providers.map((provider) => provider.id === cameraProvider
+          ? { ...provider, connected: false, message: error.message || "Gagal mengambil foto" }
+          : provider));
+      }
       if (retakeTarget) {
         setRetakeTarget(null);
         setCaptureReviewRemaining(captureReviewSettings.seconds * 1000);
@@ -3376,11 +3437,12 @@ const hasMovedCarouselRef = useRef(false);
       return () => window.clearTimeout(nextStepTimer);
     }
 
-    if (!pageVisible || sessionTimeExpired || !backendReady || isCapturing || !cameraActive || !cameraPreviewReady) {
+    if (!pageVisible || sessionTimeExpired || !backendReady || isCapturing || !autoCameraReady) {
       clearAutoCaptureTimers();
+      setAutoCaptureReady(false);
       setAutoCaptureCountdown(null);
       setAutoCaptureLabel(
-        !cameraActive || !cameraPreviewReady
+        !autoCameraReady
           ? "Menunggu kamera aktif"
           : "Menunggu sistem siap"
       );
@@ -3436,8 +3498,7 @@ const hasMovedCarouselRef = useRef(false);
   }, [
     activeView,
     backendReady,
-    cameraActive,
-    cameraPreviewReady,
+    autoCameraReady,
     captures.length,
     isCapturing,
     photoboothAdminSettings.editEnabled,
@@ -6976,7 +7037,7 @@ const hasMovedCarouselRef = useRef(false);
 
   if (!adminUser) {
     return (
-      <div className="app app-gate">
+      <div className="app app-gate" data-app-orientation={boothAppearance.appearance.display_orientation}>
         <main className="app-gate-view">
           <section className="admin-login-card app-login-card">
             <img
@@ -7018,7 +7079,7 @@ const hasMovedCarouselRef = useRef(false);
 
   if (!startupComplete) {
     return (
-      <div className="app app-gate">
+      <div className="app app-gate" data-app-orientation={boothAppearance.appearance.display_orientation}>
         <main className="app-gate-view">
           <section className="startup-card premium-startup-card">
             <div className="startup-card-header">
@@ -7115,6 +7176,7 @@ const hasMovedCarouselRef = useRef(false);
   const themedBooth = activeView === "photobooth" && boothAppearance.appearance.theme !== "default";
   return (
     <div className={`app${activeView === "photobooth" ? " booth-active" : ""}${boothFullscreen.fullscreen && activeView === "photobooth" ? " booth-fullscreen" : ""}${themedBooth ? " booth-themed" : ""}`}
+      data-app-orientation={boothAppearance.appearance.display_orientation}
       data-booth-theme={themedBooth ? boothAppearance.appearance.theme : undefined}
       style={themedBooth ? boothAppearanceStyle(boothAppearance.appearance, API_URL) : undefined}>
       {themedBooth && <div className="booth-backdrop" aria-hidden="true"><div className="booth-backdrop-dim" /></div>}
@@ -7648,7 +7710,7 @@ const hasMovedCarouselRef = useRef(false);
                         onLoadedData={handleBrowserCameraReady}
                         onPlaying={handleBrowserCameraReady}
                       />
-                      {backendReady && cameraPreviewSource !== "browser" && (
+                      {backendReady && !captureOnly && cameraPreviewSource !== "browser" && (
                         <img
                           className="capture-live-camera"
                           src={`${API_URL}/camera-stream?v=${streamVersion}`}
@@ -7658,8 +7720,14 @@ const hasMovedCarouselRef = useRef(false);
                           onError={handleBackendCameraError}
                         />
                       )}
-                      {!cameraActive && !showResult && (
-                        <div className="capture-camera-empty">Kamera belum aktif</div>
+                      {(captureOnly || !cameraActive) && !showResult && (
+                        <div className="capture-camera-empty">
+                          {captureOnly
+                            ? manualCaptureReady
+                              ? "Kamera siap mengambil foto. Live view tidak tersedia."
+                              : selectedCameraProvider?.message || "Kamera USB belum terhubung"
+                            : "Kamera belum aktif"}
+                        </div>
                       )}
                       {showResult && latestCapture && (
                         <img
@@ -7711,7 +7779,7 @@ const hasMovedCarouselRef = useRef(false);
                         type="button"
                         className="upload-button compact"
                         onClick={() => handleCapture({ automatic: false })}
-                        disabled={isCapturing || !cameraActive}
+                        disabled={isCapturing || !manualCaptureReady}
                         style={{ background: "#4fb286", color: "#08110c", fontWeight: "800" }}
                       >
                         {isCapturing ? "Mengambil Foto..." : "📸 Ambil Foto"}
@@ -10028,6 +10096,10 @@ onPointerMove={onEditCropPointerMove}
                     : "Flow: Foto → Kirim + Cetak"}
                 </div>
               </section>
+
+              <div hidden={adminTab !== 'photobooth'}>
+                <PhotoboothStorageSettings apiUrl={API_URL} backendReady={backendReady} />
+              </div>
 
               <div hidden={adminTab !== 'strip'}><PhotoboothEditorAdmin settings={editorCatalog} apiUrl={API_URL} onSaved={commitEditorCatalog} onUpdateBusy={setEditorUpdateBusy}
                 error={editorCatalogError} onRetry={() => setEditorCatalogReload((value) => value + 1)} /></div>

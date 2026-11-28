@@ -1,5 +1,7 @@
 import json
+from io import BytesIO
 import os
+from pathlib import Path
 import stat
 import subprocess
 import sys
@@ -7,6 +9,8 @@ import tempfile
 import textwrap
 import unittest
 from unittest.mock import patch
+
+from PIL import Image
 
 from camera.providers import (
     CameraProviderError,
@@ -107,6 +111,22 @@ class NativeSdkBridgeProviderTest(unittest.TestCase):
         result = provider._command("status", timeout=1)
         self.assertTrue(result["connected"])
 
+    def test_transport_error_can_retire_persistent_bridge(self):
+        bridge = self.make_bridge(
+            """\
+            #!/usr/bin/env python3
+            import json
+            import sys
+            for line in sys.stdin:
+                print(json.dumps({"success": False, "message": "USB terputus", "restart_required": True}), flush=True)
+            """
+        )
+        provider = self.provider(bridge)
+        self.addCleanup(provider.close)
+        with self.assertRaisesRegex(CameraProviderError, "USB terputus"):
+            provider.preview_jpeg()
+        self.assertIsNone(provider.process)
+
 
 class CameraProviderManagerTest(unittest.TestCase):
     def setUp(self):
@@ -131,6 +151,110 @@ class CameraProviderManagerTest(unittest.TestCase):
         status = self.manager.select("webcam")
 
         self.assertEqual(status["selected"], "webcam")
+
+    def test_fcsdk_opt_in_runs_canon_as_persistent_bridge(self):
+        bridge = os.path.join(self.directory.name, "fc-bridge")
+        with open(bridge, "w"):
+            pass
+        with patch.dict(os.environ, {"EVENT_BOOTH_CANON_FCSDK_BRIDGE": bridge}, clear=True):
+            provider = CameraProviderManager(self.directory.name).providers["canon_edsdk"]
+            self.assertEqual(provider.bridge_command(), [bridge])
+            self.assertTrue(provider.persistent)
+            self.assertEqual(provider.status(probe=False)["sdk"], "FC.SDK")
+
+    def test_windows_uses_packaged_canon_worker_when_sdk_is_present(self):
+        sdk = os.path.join(self.directory.name, "camera-sdk")
+        os.mkdir(sdk)
+        dll = os.path.join(sdk, "EDSDK.dll")
+        with open(dll, "wb"):
+            pass
+        with patch("camera.providers.sys.platform", "win32"), patch.dict(os.environ, {}, clear=True):
+            provider = CameraProviderManager(self.directory.name).providers["canon_edsdk"]
+            self.assertTrue(provider.status(probe=False)["available"])
+            self.assertTrue(provider.persistent)
+            self.assertEqual(provider.bridge_command()[-2:], ["--canon-edsdk-bridge", dll])
+
+    def test_explicit_canon_bridge_takes_precedence_on_windows(self):
+        with patch("camera.providers.sys.platform", "win32"), patch.dict(
+            os.environ, {"EVENT_BOOTH_CANON_EDSDK_BRIDGE": "custom.exe"}, clear=True
+        ):
+            provider = CameraProviderManager(self.directory.name).providers["canon_edsdk"]
+            self.assertEqual(provider.bridge_command(), [os.path.abspath("custom.exe")])
+            self.assertFalse(provider.persistent)
+
+
+class SonyA6000ProviderTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.executable = self.root / "gphoto2"
+        self.executable.touch(mode=0o700)
+        sample = BytesIO()
+        Image.new("RGB", (8, 8)).save(sample, format="JPEG")
+        self.jpeg = sample.getvalue()
+        platform = patch("camera.providers.sys.platform", "darwin")
+        environment = patch.dict(os.environ, {"EVENT_BOOTH_GPHOTO2": str(self.executable)})
+        for fixture in (platform, environment):
+            fixture.start()
+            self.addCleanup(fixture.stop)
+        self.manager = CameraProviderManager(str(self.root))
+
+    def run_gphoto(self, args, **options):
+        if "--auto-detect" in args:
+            stdout = "Other Camera  usb:001,001\nSony Alpha-A6000 (Control)  usb:002,003\n"
+        else:
+            self.assertIn("--port", args)
+            self.assertIn("usb:002,003", args)
+            stdout = "Model: ILCE-6000\n"
+            if "--capture-image-and-download" in args:
+                self.assertIn("--keep", args)
+                (Path(options["cwd"]) / "capture.ARW").write_bytes(b"raw")
+                (Path(options["cwd"]) / "capture.JPG").write_bytes(self.jpeg)
+        return subprocess.CompletedProcess(args, 0, stdout=stdout, stderr="")
+
+    def test_selects_and_captures_only_from_a6000_in_pc_remote_mode(self):
+        output = self.root / "result.jpg"
+        with patch("camera.providers.subprocess.run", side_effect=self.run_gphoto):
+            selected = self.manager.select("sony_a6000")
+            sony = next(item for item in selected["providers"] if item["id"] == "sony_a6000")
+            self.assertTrue(sony["connected"])
+            self.assertEqual(sony["capabilities"], {"capture": True, "preview": False, "settings": False})
+            self.assertEqual(self.manager.capture(str(output)), str(output))
+
+        self.assertEqual(output.read_bytes(), self.jpeg)
+        self.assertFalse(list(self.root.glob(".sony-a6000-*")))
+
+    def test_never_triggers_another_camera_when_a6000_is_absent(self):
+        self.manager.selected = "sony_a6000"
+        detected = subprocess.CompletedProcess([], 0, stdout="Other Camera  usb:001,001\n", stderr="")
+        with patch("camera.providers.subprocess.run", return_value=detected) as run:
+            with self.assertRaisesRegex(CameraProviderError, "PC Remote"):
+                self.manager.capture(str(self.root / "result.jpg"))
+        run.assert_called_once()
+        self.assertFalse((self.root / "result.jpg").exists())
+
+    def test_rejects_incomplete_jpeg_without_replacing_existing_photo(self):
+        output = self.root / "result.jpg"
+        original = self.jpeg
+        output.write_bytes(original)
+        self.jpeg = self.jpeg[:-10]
+        self.manager.selected = "sony_a6000"
+        with patch("camera.providers.subprocess.run", side_effect=self.run_gphoto):
+            with self.assertRaisesRegex(CameraProviderError, "JPEG"):
+                self.manager.capture(str(output))
+        self.assertEqual(output.read_bytes(), original)
+
+    def test_accepts_sony_jpeg_with_multiple_embedded_images(self):
+        sample = BytesIO()
+        primary = Image.new("RGB", (8, 8))
+        primary.save(sample, format="MPO", save_all=True, append_images=[primary.copy()])
+        self.jpeg = sample.getvalue()
+        output = self.root / "result.jpg"
+        self.manager.selected = "sony_a6000"
+        with patch("camera.providers.subprocess.run", side_effect=self.run_gphoto):
+            self.manager.capture(str(output))
+        self.assertEqual(output.read_bytes(), self.jpeg)
 
 
 if __name__ == "__main__":

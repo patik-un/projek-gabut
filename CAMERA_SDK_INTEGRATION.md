@@ -1,10 +1,11 @@
 # Canon and Sony Camera SDK Integration
 
-Event Booth Studio supports three camera providers:
+Event Booth Studio supports these camera providers:
 
 - `webcam`: WebView `getUserMedia` with OpenCV fallback.
 - `canon_edsdk`: Canon EOS Digital SDK bridge.
 - `sony_crsdk`: Sony Camera Remote SDK bridge.
+- `sony_a6000`: Sony A6000 via USB PTP and gPhoto2 on macOS.
 
 Canon EDSDK and Sony Camera Remote SDK are proprietary downloads and are not
 redistributed with this repository. Build one native bridge executable per SDK,
@@ -18,6 +19,45 @@ EVENT_BOOTH_SONY_CRSDK_BRIDGE=/path/to/event-booth-sony-crsdk-bridge
 On Windows, use the corresponding `.exe` paths. The bridge may be a thin CLI
 client to a persistent native camera service so the SDK session and live view
 remain open between commands.
+
+## Canon EDSDK on Windows
+
+The bundled Windows x64 backend can act as the Canon EOS bridge. Obtain the
+official Windows x64 EDSDK package from the
+[Canon developer site](https://asia.canon/en/campaign/developerresources/sdk).
+Keep `EDSDK.dll` and its matching runtime DLLs together. Set the Windows user
+environment variable `EVENT_BOOTH_CANON_EDSDK_DLL` to the absolute path of
+`EDSDK.dll`, then fully restart Event Booth Studio. The backend also looks for
+`camera-sdk/EDSDK.dll` inside its data directory. An explicit
+`EVENT_BOOTH_CANON_EDSDK_BRIDGE` still selects a custom bridge.
+
+Connect the EOS 600D over USB, close EOS Utility if it is using the camera,
+and select **Canon EOS** in **Admin → Kamera**. For a capture test, use JPEG
+or RAW+JPEG in the camera's image quality menu. The bridge transfers a JPEG
+to the backend with Canon's Save to Host mode. The camera's own controls
+remain available for exposure settings.
+
+## FC.SDK live view
+
+The optional FC.SDK bridge uses USB on macOS or the Windows Portable Devices
+driver on Windows. It supports live view. The capture and settings capabilities
+are reported as unavailable while those flows are being validated on hardware.
+
+With .NET 10 and a checkout of the [FC.SDK v4.0 source](https://github.com/SharpAstro/FC.SDK/tree/v4.0),
+build the bridge using an absolute path to that checkout:
+
+```sh
+dotnet publish backend/camera/native/fcsdk/EventBooth.FcBridge.csproj -c Release \
+  -p:FcSdkSource=/path/to/FC.SDK -o /path/to/fcsdk-bridge
+```
+
+Set `EVENT_BOOTH_CANON_FCSDK_BRIDGE` to the resulting
+`event-booth-fcsdk-bridge` executable (`.exe` on Windows) before launching
+Event Booth Studio. The **Canon EOS** provider uses this bridge when an explicit
+`EVENT_BOOTH_CANON_EDSDK_BRIDGE` is absent. On macOS the bridge uses
+`libusb-1.0` from Homebrew, or an absolute path in `EVENT_BOOTH_FCSDK_LIBUSB`.
+Start a new preview after reconnecting if the stream has already exhausted its
+retry attempts.
 
 ## Bridge Protocol
 
@@ -131,3 +171,15 @@ Connect the camera over USB and enable its Remote Shooting / PC Remote mode.
 Set the camera image format to JPEG or RAW+JPEG so captures can be downloaded
 into the photobooth flow. The bundled Sony bridge and macOS app require macOS
 12.1 or newer.
+
+## Sony A6000 via USB on macOS
+
+Install gPhoto2 with `brew install gphoto2`. Event Booth Studio searches PATH
+and the standard Homebrew paths. Use `EVENT_BOOTH_GPHOTO2` to set an explicit
+path to the executable.
+
+Set the camera's USB connection to **PC Remote** and its image quality to
+**JPEG** or **RAW+JPEG**. Close Imaging Edge Remote before choosing
+**Sony A6000 (USB)** in **Admin → Kamera → Jenis kamera**. The app can trigger
+the shutter manually or using the booth countdown. This provider transfers
+the JPEG into the session. Live view and camera settings are unavailable.

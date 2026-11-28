@@ -5,6 +5,12 @@ import sys
 import os
 import subprocess
 import atexit
+
+if __name__ == "__main__" and sys.argv[1:2] == ["--canon-edsdk-bridge"]:
+    from camera.canon_edsdk import main as run_canon_bridge
+
+    raise SystemExit(run_canon_bridge(sys.argv[2:]))
+
 import uvicorn
 from runtime_logging import configure_console_output
 

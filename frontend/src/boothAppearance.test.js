@@ -3,8 +3,17 @@ import assert from 'node:assert/strict';
 import { normalizeBoothAppearance, boothAppearanceStyle, createBoothAppearanceController } from './boothAppearance.js';
 
 const image = '/watermark-files/booth_background_0123456789abcdef0123456789abcdef.jpg';
+test('display orientation defaults to landscape and is saved with booth appearance', async () => {
+  assert.equal(normalizeBoothAppearance({ display_orientation: 'invalid' }).display_orientation, 'landscape');
+  assert.equal(normalizeBoothAppearance({ display_orientation: 'portrait' }).display_orientation, 'portrait');
+  const controller = createBoothAppearanceController({
+    request: async (_path, options) => JSON.parse(options.body),
+    onChange: value => { assert.equal(value.display_orientation, 'portrait'); },
+  });
+  assert.equal(await controller.save({ display_orientation: 'portrait' }), true);
+});
 test('appearance defaults preserve original UI and accept only controlled preset values and image paths', () => {
-  assert.deepEqual(normalizeBoothAppearance(null), { theme: 'default', dim: 35, image_url: null, has_image: false });
+  assert.deepEqual(normalizeBoothAppearance(null), { theme: 'default', dim: 35, image_url: null, has_image: false, display_orientation: 'landscape' });
   assert.equal(normalizeBoothAppearance({ theme: 'pink', dim: 0 }).dim, 0);
   assert.equal(normalizeBoothAppearance({ theme: 'floral', dim: 100 }).dim, 35);
   assert.equal(normalizeBoothAppearance({ theme: 'custom', image_url: 'https://example.com/private.jpg', has_image: true }).theme, 'default');

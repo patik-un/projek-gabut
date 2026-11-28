@@ -16,10 +16,11 @@ from PIL import Image, ImageOps
 from starlette.concurrency import run_in_threadpool
 
 THEMES = {"default", "elegant", "pink", "floral", "custom"}
+DISPLAY_ORIENTATIONS = ("landscape", "portrait")
 ASSET_NAME = re.compile(r"booth_background_[0-9a-f]{32}\.jpg")
 MAX_REQUEST_BYTES = 12 * 1024 * 1024
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
-DEFAULT = {"theme": "default", "dim": 35, "image_filename": None}
+DEFAULT = {"theme": "default", "dim": 35, "image_filename": None, "display_orientation": "landscape"}
 
 
 def validate_dim(value):
@@ -89,14 +90,16 @@ class BoothAppearanceStore:
                     image.load()
             if value["theme"] == "custom" and name is None:
                 return dict(DEFAULT)
-            return {"theme": value["theme"], "dim": value["dim"], "image_filename": name}
+            orientation = value.get("display_orientation")
+            return {"theme": value["theme"], "dim": value["dim"], "image_filename": name,
+                    "display_orientation": orientation if orientation in DISPLAY_ORIENTATIONS else DEFAULT["display_orientation"]}
         except (OSError, ValueError, TypeError, SyntaxError, Image.DecompressionBombError):
             return dict(DEFAULT)
 
     @staticmethod
     def _response(value):
         name = value["image_filename"]
-        return {"theme": value["theme"], "dim": value["dim"],
+        return {"theme": value["theme"], "dim": value["dim"], "display_orientation": value["display_orientation"],
                 "image_url": f"/watermark-files/{name}" if name else None, "has_image": bool(name)}
 
     def get(self):
@@ -121,17 +124,20 @@ class BoothAppearanceStore:
         return self._response(value)
 
     def save(self, payload):
-        if not isinstance(payload, dict) or set(payload) - {"theme", "dim"}:
-            raise ValueError("Hanya tema dan kegelapan yang dapat disimpan")
+        if not isinstance(payload, dict) or set(payload) - {"theme", "dim", "display_orientation"}:
+            raise ValueError("Pengaturan tampilan tidak valid")
         theme = payload.get("theme")
         if not isinstance(theme, str) or theme not in THEMES:
             raise ValueError("Tema tidak valid")
         dim = validate_dim(payload.get("dim", 35))
         with self.lock:
             current = self._load()
+            orientation = payload.get("display_orientation", current["display_orientation"])
+            if orientation not in DISPLAY_ORIENTATIONS:
+                raise ValueError("Orientasi tampilan harus portrait atau landscape")
             if theme == "custom" and not current["image_filename"]:
                 raise ValueError("Unggah gambar terlebih dahulu")
-            return self._save({**current, "theme": theme, "dim": dim})
+            return self._save({**current, "theme": theme, "dim": dim, "display_orientation": orientation})
 
     def upload(self, payload):
         if not isinstance(payload, dict) or set(payload) - {"data_base64", "dim"}:
@@ -139,11 +145,12 @@ class BoothAppearanceStore:
         dim = validate_dim(payload.get("dim", 35))
         raw = canonical_image(payload.get("data_base64"))
         with self.lock:
+            current = self._load()
             name = f"booth_background_{uuid.uuid4().hex}.jpg"
             path = self.directory / name
             try:
                 self._atomic_write(path, raw)
-                return self._save({"theme": "custom", "dim": dim, "image_filename": name})
+                return self._save({**current, "theme": "custom", "dim": dim, "image_filename": name})
             except OSError:
                 path.unlink(missing_ok=True)
                 raise

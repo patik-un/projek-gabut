@@ -32,6 +32,81 @@
 .booth-themed .photobooth-step2-panel::before,.booth-themed .photobooth-start-panel::before{background:none}
 @media(max-width:850px){.booth-appearance-bottom{grid-template-columns:1fr}.booth-appearance-preview{aspect-ratio:16/9}.booth-theme-choices{grid-template-columns:repeat(2,minmax(0,1fr))}}
 
+.booth-display-control {
+  display: grid;
+  gap: 8px;
+  width: min(100%, 320px);
+  margin-bottom: 18px;
+  font-size: 13px;
+}
+
+.booth-display-control select {
+  min-height: 42px;
+  padding: 8px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: var(--surface-0);
+  color: var(--text-main);
+  font: inherit;
+}
+
+.booth-appearance-preview[data-booth-orientation="portrait"] {
+  width: min(100%, 250px);
+  min-height: 0;
+  aspect-ratio: 9 / 16;
+  justify-self: center;
+}
+
+.app[data-app-orientation="portrait"] .photobooth-wizard {
+  min-width: 0;
+  min-height: 0;
+}
+
+.app[data-app-orientation="portrait"] .photobooth-wizard > .step-panel {
+  min-width: 0;
+  overflow-y: auto;
+}
+
+.app[data-app-orientation="portrait"] .strip-picker-container {
+  min-height: 210px;
+}
+
+.app[data-app-orientation="portrait"] .strip-picker {
+  --strip-carousel-card-width: min(72%, 340px);
+}
+
+.app[data-app-orientation="portrait"] .photobooth-capture-panel {
+  grid-template-rows: minmax(190px, 1fr) auto auto;
+}
+
+.app[data-app-orientation="portrait"] .capture-camera-frame {
+  width: 100%;
+  height: auto;
+}
+
+.app[data-app-orientation="portrait"] .studio-layout {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(220px, 1fr) minmax(150px, auto);
+  min-height: 390px;
+}
+
+.app[data-app-orientation="portrait"] .studio-canvas-area {
+  min-height: 0;
+}
+
+.app[data-app-orientation="portrait"] .studio-dock {
+  max-height: clamp(170px, 30dvh, 420px);
+}
+
+.app[data-app-orientation="portrait"] .photobooth-drive-panel {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(300px, 1fr) auto auto;
+}
+
+.app[data-app-orientation="portrait"] .step-footer {
+  flex-wrap: wrap;
+}
+
 .booth-themed .studio-simple .studio-canvas-area{background:transparent}
 .booth-themed .capture-session-copy,.booth-themed .studio-top-info,.booth-themed .start-card{text-shadow:0 1px 3px #0009}
 .booth-themed .capture-session-copy span,.booth-themed .capture-photo-counter span{color:#f1f1f1}
@@ -66,10 +141,29 @@
   .photobooth-drive-card>.template-panel-header h2,.photobooth-drive-card>.template-panel-header span,
   .photobooth-delivery-status strong,.photobooth-delivery-status span,
   .step-footer>div>strong,.step-footer>div>span,.capture-review-actions>span,.app-status){
-  color:#fff;
-  text-shadow:-1px -1px 1px #000c,1px 1px 1px #000c,0 2px 4px #000;
-  font-weight:650;
+  color:var(--booth-text-color,#fff);
+  text-shadow:var(--booth-text-shadow,0 1px 2px #000b);
+  font-weight:500;
 }
+.app.booth-themed :is(.start-copy h1,.oto-step2-header h1,.studio-top-info h1,
+  .photobooth-final-preview>.template-panel-header h2,.photobooth-drive-card>.template-panel-header h2){
+  font-family:var(--booth-heading-font);
+  color:var(--booth-heading-color) !important;
+  font-weight:500 !important;
+  letter-spacing:-.025em;
+  line-height:1.15;
+}
+.app.booth-themed :is(.start-eyebrow,.step2-badge,.strip-card-selected-tag,.step2-footer-info strong,.capture-photo-counter strong){
+  color:var(--booth-accent-color) !important;
+}
+.app.booth-themed :is(.start-copy,.oto-step2-header,.capture-session-copy,.capture-photo-counter,
+  .studio-top-info,.step-footer,.capture-review-actions>span,.drive-result-copy,.app-status){
+  text-shadow:var(--booth-text-shadow);
+}
+.booth-preview-card{color:var(--booth-text-color);text-shadow:var(--booth-text-shadow)}
+.booth-preview-card>span:first-child{color:var(--booth-accent-color)}
+.booth-preview-card>strong{font-family:var(--booth-heading-font);color:var(--booth-heading-color);font-weight:500;letter-spacing:-.025em}
+.booth-preview-button{text-shadow:none}
 .app.booth-active :is(.start-copy p,.oto-step2-header p,.strip-carousel-meta,.step2-footer-info){font-size:16px;line-height:1.5}
 .app.booth-active .app-brand img{filter:drop-shadow(0 1px 2px #0009)}
 .app.booth-active .strip-carousel{box-sizing:border-box}

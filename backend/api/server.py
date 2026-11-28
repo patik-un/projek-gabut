@@ -489,11 +489,13 @@ def decode_base64_image(data_base64):
 
 def save_base64_file(data_base64, target_path):
     image_bytes = decode_base64_image(data_base64)
-
-    with open(target_path, "wb") as file:
-        file.write(image_bytes)
-
+    open_and_write(target_path, image_bytes)
     return target_path
+
+
+def open_and_write(path, data):
+    with open(path, "wb") as file:
+        file.write(data)
 
 
 def get_watermark_image_urls():
@@ -1552,6 +1554,42 @@ def delete_photobooth_template(slot_count: int):
     return reset_photobooth_template_by_id(f"photobooth-strip-{slot_count}")
 
 
+@app.get("/photobooth/storage-settings")
+def get_photobooth_storage_settings():
+    from delivery_jobs import get_delivery_retention_limit
+    return {"success": True, "keep_results": get_delivery_retention_limit()}
+
+
+@app.post("/photobooth/storage-settings")
+async def save_photobooth_storage_settings(request: Request):
+    from delivery_jobs import set_delivery_retention_limit
+    try:
+        payload = await read_bounded_json(request, 1024)
+        limit = payload.get("keep_results")
+        await run_in_threadpool(set_delivery_retention_limit, limit)
+    except ValueError as error:
+        return JSONResponse(status_code=400, content={"success": False, "message": str(error)})
+    except sqlite3.Error:
+        return JSONResponse(status_code=500, content={"success": False, "message": "Gagal menyimpan pengaturan penyimpanan."})
+    return {"success": True, "keep_results": limit}
+
+
+def stage_photobooth_upload(folder_name, parent_id, email, filename, data_base64, gif_files):
+    from delivery_jobs import get_delivery_strip_path, remove_local_files, stage_delivery
+    strip_path = os.path.join(PHOTOBOOTH_STRIP_DIR, f"{uuid.uuid4().hex}_{safe_filename(filename)}")
+    attachment_paths = [os.path.join(PHOTOBOOTH_STRIP_DIR, f"{uuid.uuid4().hex}_{index}_{gif_name}")
+                        for index, (gif_name, _) in enumerate(gif_files)]
+    save_base64_file(data_base64, strip_path)
+    for path, (_, gif_bytes) in zip(attachment_paths, gif_files):
+        open_and_write(path, gif_bytes)
+    delivery_id = stage_delivery(folder_name, parent_id, email, strip_path, attachment_paths)
+
+    stored_path = get_delivery_strip_path(delivery_id)
+    if stored_path != strip_path:
+        remove_local_files([strip_path, *attachment_paths])
+    return delivery_id, stored_path
+
+
 @app.post("/photobooth/drive-upload")
 async def upload_photobooth_drive(request: Request):
     try:
@@ -1575,11 +1613,12 @@ async def upload_photobooth_drive(request: Request):
     if not folder_name:
         timestamp = time.strftime("%Y%m%d_%H%M%S")
         folder_name = f"job_{timestamp}"
-    strip_filename = f"{uuid.uuid4().hex}_{safe_filename(filename)}"
-    strip_path = os.path.join(PHOTOBOOTH_STRIP_DIR, strip_filename)
 
     try:
-        await run_in_threadpool(save_base64_file, payload.get("data_base64"), strip_path)
+        delivery_id, strip_path = await run_in_threadpool(
+            stage_photobooth_upload, folder_name, parent_drive_folder_id, email,
+            filename, payload.get("data_base64"), gif_files,
+        )
     except ValueError as error:
         return JSONResponse(
             status_code=400,
@@ -1589,14 +1628,7 @@ async def upload_photobooth_drive(request: Request):
             }
         )
 
-    attachment_paths = []
-    for index, (gif_filename, gif_bytes) in enumerate(gif_files):
-        attachment_path = os.path.join(PHOTOBOOTH_STRIP_DIR, f"{uuid.uuid4().hex}_{index}_{gif_filename}")
-        await run_in_threadpool(lambda path=attachment_path, data=gif_bytes: open_and_write(path, data))
-        attachment_paths.append(attachment_path)
-
-    from delivery_jobs import stage_delivery, process_delivery
-    delivery_id = await run_in_threadpool(stage_delivery, folder_name, parent_drive_folder_id, email, strip_path, attachment_paths)
+    from delivery_jobs import process_delivery
     result = await run_in_threadpool(process_delivery, delivery_id, create_folder=create_drive_folder, share=share_drive_file, enqueue=add_to_queue)
     if result.get('failed'):
         return JSONResponse(status_code=422, content={'success': False, **result})
@@ -1604,11 +1636,6 @@ async def upload_photobooth_drive(request: Request):
         "success": True, "folder_name": folder_name,
         "image_url": public_url(strip_path), **result,
     }
-
-
-def open_and_write(path, data):
-    with open(path, "wb") as file:
-        file.write(data)
 
 
 @app.get("/photobooth/delivery/{job_id}")
@@ -2331,14 +2358,24 @@ def generate_camera_frames():
         generation = camera_stream_generation
 
     if camera_manager.selected != "webcam":
+        provider = camera_manager.selected_provider()
+        failures = 0
         try:
             while is_camera_stream_enabled(generation):
-                jpeg = camera_manager.preview_jpeg()
+                try:
+                    jpeg = camera_manager.preview_jpeg()
+                except CameraProviderError as error:
+                    failures += 1
+                    if not provider or not provider.retry_preview or failures >= 6:
+                        print(f"Preview SDK berhenti: {error}")
+                        break
+                    time.sleep(1)
+                    continue
                 if jpeg:
-                    yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpeg + b"\r\n"
+                    failures = 0
+                    headers = f"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {len(jpeg)}\r\n\r\n"
+                    yield headers.encode("ascii") + jpeg + b"\r\n"
                 time.sleep(0.06)
-        except CameraProviderError as error:
-            print(f"Preview SDK berhenti: {error}")
         finally:
             finish_camera_stream(generation)
         return

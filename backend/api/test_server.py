@@ -7,7 +7,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
 
 
@@ -72,6 +72,24 @@ class LocalApiTest(unittest.IsolatedAsyncioTestCase):
         cls.database.stop()
         cls.environment.stop()
         cls.directory.cleanup()
+
+    def test_fcsdk_stream_recovers_after_a_transport_error(self):
+        jpeg = base64.b64decode(valid_jpeg())
+        manager = Mock(selected="canon_edsdk")
+        manager.selected_provider.return_value.retry_preview = True
+        manager.preview_jpeg.side_effect = [
+            self.server.CameraProviderError("USB terputus"),
+            jpeg,
+        ]
+        with patch.object(self.server, "camera_manager", manager), patch.object(self.server, "time"):
+            stream = self.server.generate_camera_frames()
+            try:
+                frame = next(stream)
+            finally:
+                stream.close()
+        self.assertEqual(manager.preview_jpeg.call_count, 2)
+        self.assertIn(f"Content-Length: {len(jpeg)}\r\n".encode(), frame)
+        self.assertTrue(frame.endswith(jpeg + b"\r\n"))
 
     async def test_session_health_only_accepts_the_native_instance_token(self):
         with patch.dict(os.environ, {"EVENT_BOOTH_API_TOKEN": "current-session"}):
@@ -300,6 +318,31 @@ class LocalApiTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["gif_queue_ids"], [])
         self.assertIn("image_url", result)
         enqueue.assert_called_once()
+
+    async def test_photobooth_storage_limit_roundtrip_and_validation(self):
+        endpoint = "/photobooth/storage-settings"
+        status, _, body = await request_app(self.server.app, "GET", endpoint)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["keep_results"], 10)
+        status, _, _ = await request_app(self.server.app, "POST", endpoint, {"keep_results": 6})
+        self.assertEqual(status, 200)
+        for invalid in [-1, True, 1.5, "10", None]:
+            status, _, _ = await request_app(self.server.app, "POST", endpoint, {"keep_results": invalid})
+            self.assertEqual(status, 400)
+        status, _, body = await request_app(self.server.app, "GET", endpoint)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["keep_results"], 6)
+
+    async def test_drive_upload_retry_reuses_local_files(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(self.server, "PHOTOBOOTH_STRIP_DIR", folder), \
+             patch.object(self.server, "create_drive_folder", return_value={"id": "retry-folder"}):
+            payload = {"parent_drive_folder_id": "parent", "folder_name": "retry-test", "data_base64": valid_jpeg()}
+            status, _, first = await request_app(self.server.app, "POST", "/photobooth/drive-upload", payload)
+            self.assertEqual(status, 200, first)
+            status, _, second = await request_app(self.server.app, "POST", "/photobooth/drive-upload", payload)
+            self.assertEqual(status, 200, second)
+            self.assertEqual(json.loads(first)["image_url"], json.loads(second)["image_url"])
+            self.assertEqual(len(list(Path(folder).iterdir())), 1)
 
     async def test_editor_catalog_roundtrip_and_validation(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(

@@ -1,3 +1,5 @@
+import { useEffect, useState } from 'react';
+import { requestBackendJson } from './backendRequest.js';
 import { normalizeCaptureReview } from './captureReview.js';
 import { normalizeBoothOperations } from './boothOperations.js';
 
@@ -8,6 +10,80 @@ export function AdminOperationsTabs({ value, onChange }) {
       className={value === id ? 'active' : ''} onClick={() => onChange(id)}>{label}</button>)}
   </nav>;
 }
+
+export function PhotoboothStorageSettings({ apiUrl, backendReady }) {
+  const [savedLimit, setSavedLimit] = useState(null);
+  const [draft, setDraft] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [status, setStatus] = useState('');
+  const [error, setError] = useState('');
+  const [reload, setReload] = useState(0);
+  const endpoint = `${apiUrl}/photobooth/storage-settings`;
+
+  useEffect(() => {
+    if (!backendReady) return;
+    const controller = new AbortController();
+    setError('');
+    requestBackendJson(endpoint, { signal: controller.signal }).then(({ keep_results }) => {
+      setSavedLimit(keep_results);
+      setDraft(String(keep_results));
+    }).catch((loadError) => {
+      if (!controller.signal.aborted) setError(loadError.message);
+    });
+    return () => controller.abort();
+  }, [backendReady, endpoint, reload]);
+
+  const limit = /^\d+$/.test(draft) ? Number(draft) : NaN;
+  const editable = backendReady && savedLimit !== null && !saving;
+  const canSave = editable && Number.isSafeInteger(limit) && limit !== savedLimit;
+
+  const save = async (event) => {
+    event.preventDefault();
+    if (!canSave) return;
+    setSaving(true);
+    setStatus('');
+    setError('');
+    try {
+      const { keep_results } = await requestBackendJson(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ keep_results: limit }),
+      });
+      setSavedLimit(keep_results);
+      setDraft(String(keep_results));
+      setStatus('Pengaturan penyimpanan tersimpan.');
+    } catch (saveError) {
+      setError(saveError.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return <form className="admin-card sparse admin-col-left" onSubmit={save}>
+    <div className="template-panel-header"><h2>Penyimpanan Sementara</h2></div>
+    <label className="admin-input-field">
+      Jumlah hasil terbaru yang disimpan
+      <input type="number" min="0" max={Number.MAX_SAFE_INTEGER} step="1" required
+        aria-describedby="photobooth-storage-help" disabled={!editable} value={draft}
+        onChange={(event) => { setDraft(event.target.value); setStatus(''); setError(''); }} />
+    </label>
+    <p className="booth-setting-help" id="photobooth-storage-help">
+      Satu hasil mencakup strip JPG dan GIF yang dikirim ke Google Drive dalam satu sesi. Saat batas terlampaui, hasil tertua
+      dihapus dari perangkat setelah semua file sesi itu berhasil diunggah. Isi 0 untuk menonaktifkan penghapusan otomatis.
+    </p>
+    <div className="admin-action-row">
+      <button type="submit" className="upload-button compact" disabled={!canSave}>
+        {saving ? 'Menyimpan…' : 'Simpan Pengaturan'}
+      </button>
+      {backendReady && savedLimit === null && error && <button type="button" className="secondary-button compact"
+        onClick={() => setReload((current) => current + 1)}>Muat Ulang</button>}
+    </div>
+    {!backendReady && <p className="booth-setting-help" role="status">Menunggu koneksi ke sistem Photobooth.</p>}
+    {status && <p className="booth-setting-help" role="status">{status}</p>}
+    {error && <p className="auth-error" role="alert">{error}</p>}
+  </form>;
+}
+
 export function PrintOperationsSettings({ settings, onChange, onTest, disabled, printing = false }) {
   const update = patch => onChange(current => ({ ...current, ...patch, ...normalizeBoothOperations({ ...current, ...patch }) }));
   return <div className="booth-settings-fields">
