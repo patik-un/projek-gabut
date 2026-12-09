@@ -29,7 +29,8 @@ from camera.providers import CameraProviderManager, CameraProviderError
 from api.editor_catalog import normalize_editor_catalog
 from api.booth_appearance import create_booth_appearance_router
 from api.sticker_processing import MAX_REQUEST_BYTES, SegmentationError, remove_background
-from api.gif_rendering import MAX_GIF_REQUEST_BYTES, MAX_UPLOAD_REQUEST_BYTES, render_gif, validate_gif_files
+from api.gif_rendering import (GIF_WATERMARK_REQUEST_BYTES, MAX_GIF_REQUEST_BYTES, MAX_UPLOAD_REQUEST_BYTES,
+                               load_gif_watermark, render_gif, save_gif_watermark, validate_gif_files)
 from starlette.concurrency import run_in_threadpool
 
 from fastapi import FastAPI, Request
@@ -358,6 +359,7 @@ PHOTOBOOTH_TEMPLATE_FILE = os.path.join(
 PHOTOBOOTH_TEMPLATE_MAX_SLOTS = 10
 PHOTOBOOTH_SETTINGS_FILE = os.path.join(WATERMARK_DIR, "photobooth_settings.json")
 PHOTOBOOTH_EDITOR_SETTINGS_FILE = os.path.join(WATERMARK_DIR, "photobooth_editor_settings.json")
+GIF_WATERMARK_SETTINGS_FILE = os.path.join(BACKEND_DIR, "database", "gif_watermark.json")
 PHOTOBOOTH_SETTINGS_LOCK = threading.RLock()
 PHOTOBOOTH_TEMPLATE_FILES = {
     slot_count: os.path.join(
@@ -1432,11 +1434,35 @@ async def read_bounded_json(request, maximum):
 app.include_router(create_booth_appearance_router(WATERMARK_DIR, read_bounded_json))
 
 
+@app.get("/photobooth/gif-watermark")
+def get_gif_watermark():
+    try:
+        return {"success": True, "settings": load_gif_watermark(GIF_WATERMARK_SETTINGS_FILE)}
+    except (OSError, ValueError):
+        return JSONResponse(status_code=500, content={"success": False, "message": "Gagal membaca watermark GIF"})
+
+
+@app.post("/photobooth/gif-watermark")
+async def update_gif_watermark(request: Request):
+    try:
+        payload = await read_bounded_json(request, GIF_WATERMARK_REQUEST_BYTES)
+        settings = await run_in_threadpool(save_gif_watermark, GIF_WATERMARK_SETTINGS_FILE, payload)
+        return {"success": True, "settings": settings}
+    except ValueError as error:
+        return JSONResponse(status_code=400, content={"success": False, "message": str(error)})
+    except OSError:
+        return JSONResponse(status_code=500, content={"success": False, "message": "Gagal menyimpan watermark GIF"})
+
+
+def render_photobooth_gif(payload):
+    return render_gif(payload, load_gif_watermark(GIF_WATERMARK_SETTINGS_FILE))
+
+
 @app.post("/photobooth/gif")
 async def create_photobooth_gif(request: Request):
     try:
         payload = await read_bounded_json(request, MAX_GIF_REQUEST_BYTES)
-        return await run_in_threadpool(render_gif, payload)
+        return await run_in_threadpool(render_photobooth_gif, payload)
     except ValueError as error:
         return JSONResponse(status_code=400, content={"success": False, "message": str(error)})
 

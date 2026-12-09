@@ -1,0 +1,37 @@
+.gif-watermark-fields {
+  border: 0;
+  margin: 16px 0 0;
+  padding: 0;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
+  gap: 18px;
+  align-items: start;
+}
+
+.gif-watermark-controls {
+  display: grid;
+  gap: 10px;
+}
+
+.gif-watermark-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.gif-watermark-preview {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: 10px;
+  color: #fff;
+  background: linear-gradient(135deg, #314f59, #1d232b);
+}
+
+.gif-watermark-preview img {
+  position: absolute;
+  object-fit: contain;
+}

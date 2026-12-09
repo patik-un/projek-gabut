@@ -29,6 +29,7 @@ output/
 backend/processed/
 backend/output/
 backend/photobooth_strips/
+backend/database/gif_watermark.json
 
 # Node
 frontend/node_modules/

@@ -63,6 +63,30 @@ class GifRenderingTest(unittest.TestCase):
         self.assertEqual(second.getpixel((22, 30)), (0, 255, 0))
         self.assertEqual(second.getpixel((37, 30)), (0, 0, 255))
 
+    def test_admin_watermark_is_burned_into_every_frame_of_both_gifs(self):
+        background = image_url(Image.new("RGB", (80, 60), "white"))
+        logo = Image.new("RGBA", (20, 10), (0, 0, 0, 0))
+        ImageDraw.Draw(logo).rectangle((5, 0, 19, 9), fill="black")
+        watermark = {"enabled": True, "image_data": image_url(logo), "position": "bottom-right",
+                     "scale": 30, "opacity": 50}
+        animation = animation_url([Image.new("RGBA", (12, 12), color) for color in ("red", "blue")])
+        jobs = [
+            {"mode": "photos", "frames": [background, image_url(Image.new("RGB", (80, 60), "yellow"))]},
+            {"mode": "strip", "background_data": background, "overlays": [
+                {"data_url": animation, "x": 14, "y": 14, "width": 12, "height": 12}]},
+        ]
+        for job in jobs:
+            with self.subTest(mode=job["mode"]):
+                with result_gif(self.module.render_gif(job, watermark)) as gif:
+                    self.assertEqual(gif.n_frames, 2)
+                    for frame in ImageSequence.Iterator(gif):
+                        rgb = frame.convert("RGB")
+                        self.assertTrue(120 <= rgb.getpixel((71, 53))[0] <= 135)
+                        self.assertEqual(rgb.getpixel((56, 53))[0], 255)
+                with result_gif(self.module.render_gif(job, {**watermark, "enabled": False})) as gif:
+                    self.assertTrue(all(frame.convert("RGB").getpixel((71, 53))[0] == 255
+                                        for frame in ImageSequence.Iterator(gif)))
+
     def test_overlay_clockwise_rotation_and_opacity_preserve_center(self):
         source = Image.new("RGBA", (20, 20))
         ImageDraw.Draw(source).rectangle((0, 0, 19, 7), fill="red")

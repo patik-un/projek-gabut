@@ -2,12 +2,15 @@
 import base64
 import binascii
 import io
+import json
 import math
 import os
+from pathlib import Path
+import tempfile
 import time
 import uuid
 
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 MAX_GIF_REQUEST_BYTES = 24 * 1024 * 1024
 MAX_UPLOAD_REQUEST_BYTES = 32 * 1024 * 1024
@@ -24,6 +27,8 @@ MAX_RENDER_SECONDS = 15
 MAX_OVERLAYS = 12
 MAX_GIF_ATTACHMENTS = 2
 MAX_ATTACHMENT_BYTES = 18 * 1024 * 1024
+GIF_WATERMARK_REQUEST_BYTES = 6 * 1024 * 1024
+GIF_WATERMARK_DEFAULT = {"enabled": False, "image_data": None, "position": "bottom-right", "scale": 20, "opacity": 100}
 
 
 class _Budget:
@@ -106,6 +111,75 @@ def _static(value, budget):
             raise ValueError("Gambar rusak atau tidak didukung") from error
 
 
+def _watermark_settings(settings):
+    if not isinstance(settings, dict) or settings.keys() - GIF_WATERMARK_DEFAULT.keys():
+        raise ValueError("Pengaturan watermark GIF tidak valid")
+    normalized = {**GIF_WATERMARK_DEFAULT, **settings}
+    if type(normalized["enabled"]) is not bool:
+        raise ValueError("Status watermark GIF tidak valid")
+    if normalized["position"] not in (
+        "top-left", "top-center", "top-right", "center-left", "center", "center-right",
+        "bottom-left", "bottom-center", "bottom-right",
+    ):
+        raise ValueError("Posisi watermark GIF tidak valid")
+    _number(normalized["scale"], 5, 60, "Ukuran watermark GIF")
+    _number(normalized["opacity"], 1, 100, "Opasitas watermark GIF")
+    if normalized["enabled"] and not normalized["image_data"]:
+        raise ValueError("Unggah gambar watermark sebelum mengaktifkannya")
+    return normalized
+
+
+def load_gif_watermark(path):
+    try:
+        with Path(path).open(encoding="utf-8") as config:
+            return _watermark_settings(json.load(config))
+    except FileNotFoundError:
+        return dict(GIF_WATERMARK_DEFAULT)
+
+
+def save_gif_watermark(path, settings):
+    normalized = _watermark_settings(settings)
+    if normalized["image_data"] is not None:
+        with _static(normalized["image_data"], _Budget()) as logo:
+            ImageOps.exif_transpose(logo, in_place=True)
+            logo.thumbnail((768, 768), Image.Resampling.LANCZOS)
+            logo.info.clear()
+            with io.BytesIO() as output:
+                logo.save(output, format="PNG")
+                normalized["image_data"] = "data:image/png;base64," + base64.b64encode(output.getvalue()).decode("ascii")
+    temporary = None
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as file:
+            temporary = Path(file.name)
+            json.dump(normalized, file, allow_nan=False)
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+    return normalized
+
+
+def _prepare_watermark(settings, size, deadline):
+    if not settings or not settings["enabled"]:
+        return None
+    width, height = size
+    with _static(settings["image_data"], _Budget(deadline)) as logo:
+        limit = settings["scale"] / 100
+        ratio = limit * min(width / logo.width, height / logo.height)
+        mark = logo.resize((max(1, round(logo.width * ratio)), max(1, round(logo.height * ratio))),
+                           Image.Resampling.LANCZOS)
+    opacity = settings["opacity"]
+    if opacity != 100:
+        mark.putalpha(mark.getchannel("A").point(lambda alpha: round(alpha * opacity / 100)))
+    vertical, _, horizontal = settings["position"].partition("-")
+    x_margin, y_margin = round(width * .03), round(height * .03)
+    x = {"left": x_margin, "right": width - mark.width - x_margin}.get(horizontal, (width - mark.width) // 2)
+    y = {"top": y_margin, "bottom": height - mark.height - y_margin}.get(vertical, (height - mark.height) // 2)
+    return mark, (max(0, x), max(0, y))
+
+
 def _animation(data, budget, retain=True):
     frames, durations = [], []
     with _open(data, "GIF") as image:
@@ -175,7 +249,7 @@ def _encode(frames, durations, mode, deadline):
             "filename": f"photobooth-{mode}-{uuid.uuid4().hex[:12]}.gif", "width": width, "height": height, "frame_count": count}
 
 
-def _photos(payload, deadline):
+def _photos(payload, deadline, watermark):
     sources = payload.get("frames")
     if not isinstance(sources, list) or not 2 <= len(sources) <= 20:
         raise ValueError("GIF foto memerlukan 2 sampai 20 foto")
@@ -183,14 +257,18 @@ def _photos(payload, deadline):
     duration = max(10, int(min(duration, MAX_DURATION_MS / len(sources)) // 10) * 10)
     budget, frames = _Budget(deadline), []
     size = None
+    mark = None
     for source in sources:
         image = _static(source, budget)
         if size is None:
             size = _fit_size(image.size, len(sources))
+            mark = _prepare_watermark(watermark, size, deadline)
         # Canvas snapshots share a ratio; center-fit differing external frames.
         frame = Image.new("RGBA", size, "white")
         image.thumbnail(size, Image.Resampling.LANCZOS)
         frame.alpha_composite(image, ((size[0] - image.width) // 2, (size[1] - image.height) // 2))
+        if mark:
+            frame.alpha_composite(*mark)
         frames.append(frame.convert("RGB"))
     return _encode(frames, [duration] * len(frames), "photos", deadline)
 
@@ -223,7 +301,7 @@ def _frame_at(frames, durations, time):
     return frames[-1]
 
 
-def _strip(payload, deadline):
+def _strip(payload, deadline, watermark):
     overlays = payload.get("overlays")
     if not isinstance(overlays, list) or not 1 <= len(overlays) <= MAX_OVERLAYS:
         raise ValueError("GIF strip memerlukan 1 sampai 12 stiker GIF")
@@ -247,6 +325,7 @@ def _strip(payload, deadline):
         animations.append((frames, durations, (x, y, width, height, rotation, opacity, padding_x, padding_y)))
     times = _timeline(animations)
     size = _fit_size(source_size, len(times) - 1)
+    mark = _prepare_watermark(watermark, size, deadline)
     scale_x, scale_y = size[0] / source_size[0], size[1] / source_size[1]
     background = _opaque(background.resize(size, Image.Resampling.LANCZOS)).convert("RGBA")
     # Keep source frames bounded; transform only the selected frame during each
@@ -270,19 +349,21 @@ def _strip(payload, deadline):
                 artwork = artwork.rotate(-rotation, resample=Image.Resampling.BICUBIC, expand=True)
             left, top = round(x * scale_x - artwork.width / 2), round(y * scale_y - artwork.height / 2)
             composite.alpha_composite(artwork, (left, top))
+        if mark:
+            composite.alpha_composite(*mark)
         output.append(composite.convert("RGB"))
     return _encode(output, [right - left for left, right in zip(times, times[1:])], "strip", deadline)
 
 
-def render_gif(payload):
+def render_gif(payload, watermark=None):
     if not isinstance(payload, dict):
         raise ValueError("Permintaan GIF harus berupa objek JSON")
     deadline = time.monotonic() + MAX_RENDER_SECONDS
     try:
         if payload.get("mode") == "photos":
-            return _photos(payload, deadline)
+            return _photos(payload, deadline, watermark)
         if payload.get("mode") == "strip":
-            return _strip(payload, deadline)
+            return _strip(payload, deadline, watermark)
     except (OSError, Image.DecompressionBombError) as error:
         raise ValueError("Gambar GIF tidak dapat diproses; coba gambar yang lebih kecil") from error
     raise ValueError("mode harus photos atau strip")

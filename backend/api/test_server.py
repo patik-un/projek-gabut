@@ -246,6 +246,35 @@ class LocalApiTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(status, 400)
             self.assertFalse(json.loads(body)["success"])
 
+    async def test_gif_watermark_settings_are_persisted_and_applied(self):
+        from api.test_gif_rendering import image_url, result_gif
+        from PIL import Image
+        endpoint = "/photobooth/gif-watermark"
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+            self.server, "GIF_WATERMARK_SETTINGS_FILE", Path(folder) / "gif_watermark.json"
+        ):
+            status, _, body = await request_app(self.server.app, "GET", endpoint)
+            self.assertEqual(status, 200)
+            self.assertFalse(json.loads(body)["settings"]["enabled"])
+            payload = {"enabled": True, "image_data": image_url(Image.new("RGBA", (20, 10), "black")),
+                       "position": "center", "scale": 30, "opacity": 100}
+            status, _, _ = await request_app(self.server.app, "POST", endpoint, payload)
+            self.assertEqual(status, 200)
+            self.assertTrue((Path(folder) / "gif_watermark.json").is_file())
+            status, _, body = await request_app(self.server.app, "GET", endpoint)
+            self.assertEqual(status, 200)
+            saved = json.loads(body)["settings"]
+            self.assertTrue(saved["enabled"])
+            self.assertTrue(saved["image_data"].startswith("data:image/png;base64,"))
+            status, _, body = await request_app(self.server.app, "POST", endpoint, {**payload, "position": "invalid"})
+            self.assertEqual(status, 400)
+            status, _, body = await request_app(self.server.app, "POST", "/photobooth/gif", {
+                "mode": "photos", "frames": [image_url(Image.new("RGB", (80, 60), color)) for color in ("white", "yellow")],
+            })
+            self.assertEqual(status, 200)
+            with result_gif(json.loads(body)) as animation:
+                self.assertEqual(animation.convert("RGB").getpixel((40, 30)), (0, 0, 0))
+
     async def test_drive_upload_queues_validated_gifs_in_same_folder_and_preserves_jpeg(self):
         from api.test_gif_rendering import animation_url, image_url
         from PIL import Image
@@ -282,7 +311,7 @@ class LocalApiTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_gif_generation_keeps_health_requests_responsive(self):
         entered, release = threading.Event(), threading.Event()
-        def render(payload):
+        def render(payload, watermark=None):
             entered.set()
             if not release.wait(timeout=2):
                 raise AssertionError("Health request blocked by GIF generation")

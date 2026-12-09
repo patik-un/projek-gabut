@@ -14,6 +14,7 @@ import PhotoboothGifResults from "./PhotoboothGifResults.jsx";
 import BoothStatusToast from './BoothStatusToast.jsx';
 import PhotoboothQrCode from "./PhotoboothQrCode.jsx";
 import { animatedStripOverlays, photoGifFrames, requestGifAssets } from "./photoboothGif.js";
+import GifWatermarkSettings from "./GifWatermarkSettings.jsx";
 import sisikitaCompanyLogo from "./assets/sisikita-company-logo.png";
 import "./App.css";
 import AppUpdates from './AppUpdates.jsx';
@@ -10207,6 +10208,9 @@ onPointerMove={onEditCropPointerMove}
               <div hidden={adminTab !== 'photobooth'} className="booth-appearance-slot">
                 <BoothAppearanceSettings apiUrl={API_URL} backendReady={backendReady} appearanceState={boothAppearance}
                   onOpenTextLayout={() => setAdminTab('text-layout')} />
+              </div>
+              <div hidden={adminTab !== 'photobooth'} className="booth-appearance-slot">
+                <GifWatermarkSettings apiUrl={API_URL} backendReady={backendReady} />
               </div>
               <div hidden={adminTab !== 'text-layout'} className="booth-appearance-slot">
                 <BoothScreenTextSettings apiUrl={API_URL} backendReady={backendReady} appearanceState={boothAppearance} />
