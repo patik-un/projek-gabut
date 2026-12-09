@@ -362,7 +362,8 @@ test("double-strip composition fills each slot and reuses photos in the correct 
     photoboothPhotoCount: 3, doubleStripEnabled: true, slotPhotoMap: [0, 1, 2],
     photoboothSlotCaptures: [1, 2, 3].map((number) => ({ image_url: `photo-${number}` })),
     photoboothPreviewUsesUploadedTemplate: false, activePhotoboothTemplate: {},
-    activeStripSlots: [10, 40, 70].map((top) => ({ left: 10, top, width: 80, height: 15 })),
+    activePhotoboothTemplateSlots: [10, 40, 70].map((top) => ({ left: 10, top, width: 80, height: 15 })),
+    useOriginalPhotoSize: false,
     filledStripSlotCount: 3, activePaperConfig: { width: 1200, height: 1800 },
     STRIP_MIN_SLOT_SIZE: 1200, STRIP_MAX_RENDER_SCALE: 2, STRIP_SLOTS: [{ width: 80 }],
     templatePhotoAdjustments: [
@@ -400,6 +401,86 @@ test("double-strip composition fills each slot and reuses photos in the correct 
   assert.deepEqual(cutLines, [[1200, 0], [1200, 3600]]);
   assert.equal(result.width, 2400);
   assert.equal(result.height, 3600);
+});
+
+test("a single photo keeps its pixel dimensions and uses its matching watermark", async () => {
+  const capturedImage = { width: 3024, height: 4032 };
+  const portraitWatermark = { width: 600, height: 200 };
+  const landscapeWatermark = { width: 1000, height: 200 };
+  const drawn = [];
+  const drawing = {
+    fillRect() {}, save() {}, restore() {}, clip() {}, fill() {}, stroke() {}, translate() {}, rotate() {}, scale() {},
+    drawImage(image, ...args) { drawn.push({ image, args, opacity: this.globalAlpha }); },
+  };
+  const context = {
+    photoboothCaptureCount: 1, photoboothPhotoCount: 1, doubleStripEnabled: false,
+    photoboothSlotCaptures: [{ image_url: "photo" }],
+    photoboothPreviewUsesUploadedTemplate: false,
+    activePhotoboothTemplateSlots: [globalValue("FULL_PHOTO_SLOT")], useOriginalPhotoSize: true,
+    activeStripBaseWidth: 1800, activeStripBaseHeight: 1200, filledStripSlotCount: 1,
+    STRIP_MIN_SLOT_SIZE: 1200, STRIP_MAX_RENDER_SCALE: 2, STRIP_SLOTS: [{ width: 86 }],
+    getPhotoboothSideSlotIndex: () => 0, getPhotoboothSidePhotoIndex: () => 0,
+    studioFrameColor: "white", streamVersion: 1, templatePhotoAdjustments: [],
+    DEFAULT_SLOT_ADJUSTMENT: { x: 0, y: 0, scale: 100 },
+    getPhotoboothEffect: () => ({ filter: "none" }), photoEffectMap: [],
+    watermark: { image_urls: { portrait: "portrait", landscape: "landscape" } },
+    watermarkSettings: {
+      portrait: { fit: "manual", position: "bottom-right", scale: 25, opacity: 70, rotation: 0 },
+      landscape: { fit: "frame", photo_scale: 100, photo_x: 0, photo_y: 0, opacity: 100 },
+    },
+    stripDoodles: [], stripDecorations: [], stripTexts: [], photoboothAdminSettings: {},
+    document: { createElement: () => ({ getContext: () => drawing, toDataURL: () => "data:image/jpeg;base64,output" }) },
+    URL: { revokeObjectURL() {} },
+    loadImage: async (url) => ({ image: { "photo?v=1": capturedImage, portrait: portraitWatermark, landscape: landscapeWatermark }[url] }),
+    getStripPhotoPlacement, traceRoundedRect() {}, drawRoundedRectRing() {}, drawDecorationsToContext() {},
+  };
+  context.drawTemplateOverlay = appHandler("drawTemplateOverlay", context);
+  context.drawPhotoboothWatermark = appHandler("drawPhotoboothWatermark", context);
+  const result = await appHandler("renderPhotoboothStrip", context)();
+  assert.equal(result.width, 3024);
+  assert.equal(result.height, 4032);
+  assert.equal(drawn.length, 2);
+  assert.equal(drawn[0].image, capturedImage);
+  assert.deepEqual(drawn[0].args, [-1512, -2016, 3024, 4032]);
+  assert.equal(drawn[1].image, portraitWatermark);
+  assert.equal(drawn[1].opacity, 0.7);
+  assert.deepEqual(drawn[1].args, [-378, -126, 756, 252]);
+
+  drawn.length = 0;
+  capturedImage.width = 4032;
+  capturedImage.height = 3024;
+  const landscape = await appHandler("renderPhotoboothStrip", context)();
+  assert.equal(landscape.width, 4032);
+  assert.equal(landscape.height, 3024);
+  assert.equal(drawn[1].image, landscapeWatermark);
+  assert.deepEqual(drawn[1].args, [0, 0, 4032, 3024]);
+
+  drawn.length = 0;
+  context.watermark = null;
+  const unmarked = await appHandler("renderPhotoboothStrip", context)();
+  assert.equal(unmarked.width, 4032);
+  assert.equal(unmarked.height, 3024);
+  assert.equal(drawn.length, 1);
+
+  drawn.length = 0;
+  const uploadedPng = { width: 2048, height: 2721 };
+  context.photoboothPreviewUsesUploadedTemplate = true;
+  context.useOriginalPhotoSize = false;
+  context.activePhotoboothTemplate = { slots: [] };
+  context.createPhotoboothTemplateOverlayCanvas = async () => uploadedPng;
+  const framed = await appHandler("renderPhotoboothStrip", context)();
+  assert.equal(framed.width, 2048);
+  assert.equal(framed.height, 2721);
+  assert.equal(drawn.length, 2);
+  assert.equal(drawn[1].image, uploadedPng);
+  assert.deepEqual(drawn[1].args, [0, 0, 2048, 2721]);
+});
+
+test("a one-pose PNG can be used as a full-size overlay when no slots were detected", () => {
+  const template = { id: "single", pose_count: 1, active: true, image_url: "/wm.png", width: 2048, height: 2721, slots: [] };
+  const layout = appHandler("hasUploadedTemplateLayout", { activePhotoboothTemplate: template });
+  assert.equal(layout, true);
+  assert.equal(appHandler("hasUploadedTemplateLayout", { activePhotoboothTemplate: { ...template, pose_count: 2 } }), false);
 });
 
 test("strip selection excludes inactive choices and falls back when a default is disabled or deleted", () => {
@@ -711,16 +792,18 @@ test("cached PNGs load directly without a fetch that packaged CSP would block", 
   assert.ok(result.image instanceof TestImage);
 });
 
-test("paper and the admin Beauty Glow setting invalidate the final strip composite", () => {
+test("paper, Beauty Glow and the one-photo watermark invalidate the final strip composite", () => {
   const context = { selectedPhotoboothStrip: { id: "one" }, activePhotoboothTemplate: {},
     photoboothPhotoCount: 1, photoboothSlotCaptures: [], slotPhotoMap: [], templatePhotoAdjustments: [],
     photoEffectMap: [], stripDecorations: [], stripTexts: [], stripDoodles: [], studioFrameColor: "white",
-    doubleStripEnabled: false, beautyGlowEnabled: false };
+    doubleStripEnabled: false, beautyGlowEnabled: false, useOriginalPhotoSize: true, watermark: null, watermarkSettings: {} };
   const first = appHandler("photoboothCompositionKey", { ...context, activePaperSize: "3r" });
   const second = appHandler("photoboothCompositionKey", { ...context, activePaperSize: "4r" });
   assert.notEqual(first, second);
   const glow = appHandler("photoboothCompositionKey", { ...context, activePaperSize: "3r", beautyGlowEnabled: true });
   assert.notEqual(first, glow);
+  const marked = appHandler("photoboothCompositionKey", { ...context, activePaperSize: "3r", watermark: { image_urls: { landscape: "/wm.png" } } });
+  assert.notEqual(first, marked);
 });
 
 function studioFilterContext(scope = "all") {

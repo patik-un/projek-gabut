@@ -710,6 +710,7 @@ const STRIP_PAPER_SIZES = {
   },
 };
 const STRIP_PHOTO_ASPECT_RATIO = 16 / 9;
+const FULL_PHOTO_SLOT = { left: 0, top: 0, width: 100, height: 100 };
 const STRIP_SLOT_WIDTH_BY_COUNT = {
   1: 86,
   2: 84,
@@ -1780,19 +1781,24 @@ const hasMovedCarouselRef = useRef(false);
     photoboothTemplates[String(photoboothPhotoCount)] ||
     photoboothTemplate ||
     createEmptyPhotoboothTemplate(photoboothPhotoCount);
-  const hasUploadedTemplateLayout =
+  const hasUploadedTemplateLayout = Boolean(
     activePhotoboothTemplate?.active &&
       activePhotoboothTemplate.image_url &&
-      activePhotoboothTemplate.slots?.length &&
+      (activePhotoboothTemplate.slots?.length || activePhotoboothTemplate.pose_count === 1) &&
       activePhotoboothTemplate.width &&
-      activePhotoboothTemplate.height;
+      activePhotoboothTemplate.height
+  );
   const photoboothPreviewUsesUploadedTemplate =
     hasUploadedTemplateLayout &&
     selectedPhotoboothStrip?.pose_count === photoboothPhotoCount &&
     selectedPhotoboothStrip?.id === activePhotoboothTemplate?.id;
-  const activePhotoboothTemplateSlots = photoboothPreviewUsesUploadedTemplate
+  const useOriginalPhotoSize = photoboothPhotoCount === 1 && !doubleStripEnabled && !photoboothPreviewUsesUploadedTemplate;
+  const originalPhotoSize = useOriginalPhotoSize && photoboothImageSizes[0]?.src === `${captures[0]?.image_url}?v=${streamVersion}`
+    ? photoboothImageSizes[0]
+    : null;
+  const activePhotoboothTemplateSlots = photoboothPreviewUsesUploadedTemplate && activePhotoboothTemplate.slots?.length
     ? activePhotoboothTemplate.slots
-    : activeStripSlots;
+    : (photoboothPreviewUsesUploadedTemplate || useOriginalPhotoSize) ? [FULL_PHOTO_SLOT] : activeStripSlots;
   const viewportHeight =
     typeof window === "undefined" ? 720 : window.innerHeight;
   const viewportWidth =
@@ -1802,14 +1808,14 @@ const hasMovedCarouselRef = useRef(false);
     : Math.max(280, Math.min(820, viewportHeight - 250));
   const editStripWidth = photoboothPreviewUsesUploadedTemplate
     ? activePhotoboothTemplate.width * (doubleStripEnabled ? 2 : 1)
-    : doubleStripEnabled ? activePaperConfig.width : activeStripBaseWidth;
+    : doubleStripEnabled ? activePaperConfig.width : (originalPhotoSize?.width ?? activeStripBaseWidth);
   const editStripHeight = photoboothPreviewUsesUploadedTemplate
     ? activePhotoboothTemplate.height
-    : doubleStripEnabled ? activePaperConfig.height : activeStripBaseHeight;
+    : doubleStripEnabled ? activePaperConfig.height : (originalPhotoSize?.height ?? activeStripBaseHeight);
   const editStripAspectRatio = `${editStripWidth} / ${editStripHeight}`;
   const editPhotoboothPreviewStyle = boothAppearance.appearance.display_orientation === "portrait"
     ? { aspectRatio: editStripAspectRatio, "--studio-strip-ratio": editStripWidth / editStripHeight }
-    : photoboothPreviewUsesUploadedTemplate
+    : photoboothPreviewUsesUploadedTemplate || originalPhotoSize
       ? getPreviewFrameStyle(editStripWidth, editStripHeight, 920, editPreviewMaxHeight)
       : { aspectRatio: editStripAspectRatio };
   const getPhotoboothTemplateSlotStyle = (slot) =>
@@ -4925,6 +4931,7 @@ const hasMovedCarouselRef = useRef(false);
     frameColor: studioFrameColor,
     doubleStripEnabled,
     paperSize: activePaperSize,
+    watermark: useOriginalPhotoSize ? { urls: watermark?.image_urls, settings: watermarkSettings } : null,
   });
   useEffect(() => {
     const previousKey = photoboothCompositionKeyRef.current;
@@ -5607,6 +5614,34 @@ const hasMovedCarouselRef = useRef(false);
     context.drawImage(image, 0, 0, width, height);
   };
 
+  const drawPhotoboothWatermark = (context, image, width, height, settings) => {
+    context.save();
+    context.globalAlpha = settings.opacity / 100;
+    if (settings.fit === "frame") {
+      drawTemplateOverlay(context, image, width, height);
+    } else {
+      const markWidth = Math.max(32, Math.floor(Math.min(width, height) * settings.scale / 100));
+      const markHeight = markWidth * (image.naturalHeight || image.height) / (image.naturalWidth || image.width);
+      const rotation = (-settings.rotation * Math.PI) / 180;
+      const rotatedWidth = Math.abs(markWidth * Math.cos(rotation)) + Math.abs(markHeight * Math.sin(rotation));
+      const rotatedHeight = Math.abs(markHeight * Math.cos(rotation)) + Math.abs(markWidth * Math.sin(rotation));
+      const margin = Math.max(18, Math.floor(width * 0.025));
+      const [vertical, horizontal = "center"] = settings.position.split("-");
+      const offset = (alignment, size, markSize, end) => {
+        const space = Math.max(0, size - markSize);
+        if (alignment === "center") return space / 2;
+        return alignment === end ? Math.max(0, space - margin) : Math.min(margin, space);
+      };
+      context.translate(
+        offset(horizontal, width, rotatedWidth, "right") + rotatedWidth / 2,
+        offset(vertical, height, rotatedHeight, "bottom") + rotatedHeight / 2
+      );
+      context.rotate(rotation);
+      context.drawImage(image, -markWidth / 2, -markHeight / 2, markWidth, markHeight);
+    }
+    context.restore();
+  };
+
   const renderPhotoboothStrip = async ({ excludeAnimatedStickers = false } = {}) => {
     const objectUrls = [];
     if (photoboothSlotCaptures.length < photoboothCaptureCount) {
@@ -5615,10 +5650,7 @@ const hasMovedCarouselRef = useRef(false);
 
     const usingUploadedTemplate = photoboothPreviewUsesUploadedTemplate;
     const renderDoubleStrip = doubleStripEnabled;
-    const renderSlots =
-      usingUploadedTemplate && activePhotoboothTemplate.slots?.length
-        ? activePhotoboothTemplate.slots.slice(0, photoboothPhotoCount)
-        : activeStripSlots;
+    const renderSlots = activePhotoboothTemplateSlots.slice(0, photoboothPhotoCount);
 
     if (filledStripSlotCount < renderSlots.length) {
       throw new Error("Isi semua kotak strip dulu dengan drag and drop foto");
@@ -5674,18 +5706,24 @@ const hasMovedCarouselRef = useRef(false);
       loadedTemplate?.image.naturalWidth || loadedTemplate?.image.width || null;
     const templateImageHeight =
       loadedTemplate?.image.naturalHeight || loadedTemplate?.image.height || null;
+    const sourcePhoto = useOriginalPhotoSize ? loadedImages.get(getPhotoboothSidePhotoIndex(0)).image : null;
+    const originalWidth = sourcePhoto && (sourcePhoto.naturalWidth || sourcePhoto.width);
+    const originalHeight = sourcePhoto && (sourcePhoto.naturalHeight || sourcePhoto.height);
+    const photoOrientation = originalHeight > originalWidth ? "portrait" : "landscape";
+    const watermarkUrl = sourcePhoto ? watermark?.image_urls?.[photoOrientation] : null;
+    const watermarkProfile = watermarkUrl ? watermarkSettings[photoOrientation] : null;
     const slotWidthRatio = (renderSlots[0]?.width || STRIP_SLOTS[0].width) / 100;
-    const baseWidth = loadedTemplate
+    const baseWidth = originalWidth || (loadedTemplate
       ? templateImageWidth
       : renderDoubleStrip
         ? activePaperConfig.width / 2
-        : activeStripBaseWidth;
-    const baseHeight = loadedTemplate
+        : activeStripBaseWidth);
+    const baseHeight = originalHeight || (loadedTemplate
       ? templateImageHeight
       : renderDoubleStrip
         ? activePaperConfig.height
-        : activeStripBaseHeight;
-    const stripScale = loadedTemplate
+        : activeStripBaseHeight);
+    const stripScale = loadedTemplate || sourcePhoto
       ? 1
       : Math.min(
           STRIP_MAX_RENDER_SCALE,
@@ -5737,7 +5775,7 @@ const hasMovedCarouselRef = useRef(false);
         drawContext.save();
         traceRoundedRect(drawContext, x, y, width, height, slotRadius);
         drawContext.clip();
-        if (!usingUploadedTemplate) {
+        if (!usingUploadedTemplate && !useOriginalPhotoSize) {
           traceRoundedRect(drawContext, x, y, width, height, slotRadius);
           drawContext.fillStyle = "#f7f7f2";
           drawContext.fill();
@@ -5769,13 +5807,17 @@ const hasMovedCarouselRef = useRef(false);
           x + width / 2 + placement.x,
           y + height / 2 + placement.y
         );
+        if (watermarkProfile?.fit === "frame") {
+          drawContext.translate(width * watermarkProfile.photo_x / 100, height * watermarkProfile.photo_y / 100);
+          drawContext.scale(watermarkProfile.photo_scale / 100, watermarkProfile.photo_scale / 100);
+        }
         drawContext.rotate((placement.rotation * Math.PI) / 180);
         drawContext.drawImage(
           image, -placement.width / 2, -placement.height / 2, placement.width, placement.height
         );
         drawContext.restore();
 
-        if (!usingUploadedTemplate) {
+        if (!usingUploadedTemplate && !useOriginalPhotoSize) {
           const borderWidth = slotStyleScale;
           drawContext.save();
           traceRoundedRect(
@@ -5826,6 +5868,17 @@ const hasMovedCarouselRef = useRef(false);
       context.restore();
     }
 
+    objectUrls.filter(Boolean).forEach((url) => URL.revokeObjectURL(url));
+
+    if (watermarkProfile) {
+      const loadedWatermark = await loadImage(watermarkUrl);
+      try {
+        drawPhotoboothWatermark(context, loadedWatermark.image, canvas.width, canvas.height, watermarkProfile);
+      } finally {
+        if (loadedWatermark.objectUrl) URL.revokeObjectURL(loadedWatermark.objectUrl);
+      }
+    }
+
     const stickerImages = {};
     const renderedStickers = excludeAnimatedStickers ? stripDecorations.filter((item) => item.type !== "gif") : stripDecorations;
     await Promise.all([...new Set([...renderedStickers, ...stripTexts]
@@ -5853,8 +5906,6 @@ const hasMovedCarouselRef = useRef(false);
     if (renderDoubleStrip) {
       drawSideDecorations(1);
     }
-
-    objectUrls.forEach((url) => URL.revokeObjectURL(url));
 
     const dataUrl = canvas.toDataURL(
       "image/jpeg",
@@ -6978,12 +7029,12 @@ const hasMovedCarouselRef = useRef(false);
     ? activePhotoboothTemplate.width
     : doubleStripEnabled
       ? activePaperConfig.width / 2
-      : activeStripBaseWidth;
+      : (originalPhotoSize?.width ?? activeStripBaseWidth);
   const studioPreviewStripHeight = photoboothPreviewUsesUploadedTemplate
     ? activePhotoboothTemplate.height
     : doubleStripEnabled
       ? activePaperConfig.height
-      : activeStripBaseHeight;
+      : (originalPhotoSize?.height ?? activeStripBaseHeight);
   const studioDoodleCanvasHeight = Math.max(
     1,
     Math.round(400 * (studioPreviewStripHeight / studioPreviewStripWidth))
