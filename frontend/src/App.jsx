@@ -6001,10 +6001,11 @@ const hasMovedCarouselRef = useRef(false);
       return;
     }
 
+    const shouldPrint = photoboothAdminSettings.autoPrintEnabled;
     photoboothFinalizationLockRef.current = true;
     setIsFinalizingPhotobooth(true);
     setIsRenderingPhotoboothPreview(true);
-    setPhotoboothDeliveryStatus({ drive: "pending", printer: "pending" });
+    setPhotoboothDeliveryStatus({ drive: "pending", printer: shouldPrint ? "pending" : "skipped" });
     setPhotoboothDriveResult(null);
     setPrintError("");
     setStatus({ copyId: "notice.final_preparing" });
@@ -6036,12 +6037,12 @@ const hasMovedCarouselRef = useRef(false);
         preparePhotoboothGifs(composite).then((gifs) => handlePhotoboothDriveUpload(folderName, composite.dataBase64, gifs)).then((success) => {
           updateDeliveryStatus("drive", success === "queued" ? "queued" : success ? "success" : "failed");
         }),
-        printPhotoboothStrip(composite.dataBase64).then((success) => {
+        shouldPrint && printPhotoboothStrip(composite.dataBase64, { automatic: true }).then((success) => {
           updateDeliveryStatus("printer", success ? "success" : "failed");
         }),
       ]);
     } catch (error) {
-      setPhotoboothDeliveryStatus({ drive: "failed", printer: "failed" });
+      setPhotoboothDeliveryStatus({ drive: "failed", printer: shouldPrint ? "failed" : "skipped" });
       setStatus(error.message || "Gagal membuat hasil photobooth");
       setPhotoboothStep(isOtoPhotoboothMode ? 4 : 3);
     } finally {
@@ -7326,7 +7327,10 @@ const hasMovedCarouselRef = useRef(false);
   const deliveryStatusCopy = {
     queued: "result.queued", failed: "result.upload_failed", success: "result.upload_ready", pending: "result.upload_pending",
   }[photoboothDeliveryStatus.drive] || "result.no_upload";
-  const printStatusCopy = { success: "result.print_sent", failed: "result.print_failed", pending: "result.print_pending" }[photoboothDeliveryStatus.printer] || "result.waiting";
+  const printStatusCopy = {
+    success: "result.print_sent", failed: "result.print_failed",
+    pending: "result.print_pending", skipped: "result.print_skipped",
+  }[photoboothDeliveryStatus.printer] || "result.waiting";
   const printButtonCopy = isFinalizingPhotobooth ? "result.preparing" : "result.print_save";
   const stripCardWidth = boothElement("strip.card")?.width;
   const resultStripName = selectedPhotoboothStrip?.name || activePhotoboothTemplate?.name;

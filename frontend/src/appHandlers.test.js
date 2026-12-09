@@ -597,6 +597,39 @@ test("first migration keeps the existing global paper and double-strip settings 
   assert.equal(context.state.settings.stripSettings.one.double_strip_enabled, true);
 });
 
+test("session delivery follows the auto-print switch and still uploads to Drive", async () => {
+  for (const autoPrintEnabled of [false, true]) {
+    const printRequests = [];
+    const uploads = [];
+    const printerStatuses = [];
+    let delivery;
+    await appHandler("finalizePhotobooth", {
+      API_URL: "http://test", photoboothAdminSettings: { autoPrintEnabled },
+      photoboothFinalizationLockRef: { current: false }, isFinalizingPhotobooth: false,
+      isRenderingPhotoboothPreview: false, photoboothSlotCaptures: [{}], photoboothCaptureCount: 1,
+      filledStripSlotCount: 1, activePhotoboothTemplateSlots: [{}], photoboothPhotoCount: 1,
+      photoboothFinalBase64Ref: { current: null }, lastStripResultRef: { current: null },
+      isOtoPhotoboothMode: true, setIsFinalizingPhotobooth() {}, setIsRenderingPhotoboothPreview() {},
+      setPhotoboothDriveResult() {}, setPrintError() {}, setStatus() {}, setPhotoboothFinalComposite() {},
+      setPhotoboothFinalPreviewUrl() {}, setPhotoboothStep() {},
+      setPhotoboothDeliveryStatus(update) {
+        delivery = typeof update === "function" ? update(delivery) : update;
+        printerStatuses.push(delivery.printer);
+      },
+      renderPhotoboothStrip: async () => ({ dataUrl: "data:preview", dataBase64: "strip" }),
+      fetch: async () => ({ ok: true, json: async () => ({ success: true, job_id: 1 }) }),
+      preparePhotoboothGifs: async () => ["gif"],
+      handlePhotoboothDriveUpload: async (_folder, image, gifs) => { uploads.push([image, gifs]); return true; },
+      printPhotoboothStrip: async (image, options) => { printRequests.push([image, options?.automatic]); return true; },
+    })();
+    assert.deepEqual(uploads, [["strip", ["gif"]]]);
+    assert.deepEqual(printRequests, autoPrintEnabled ? [["strip", true]] : []);
+    assert.equal(delivery.drive, "success");
+    assert.equal(delivery.printer, autoPrintEnabled ? "success" : "skipped");
+    assert.equal(printerStatuses.includes("pending"), autoPrintEnabled);
+  }
+});
+
 test("printing uses the selected strip paper size", async () => {
   let sent;
   const context = { API_URL: "http://127.0.0.1:8000", activePaperSize: "3r",

@@ -185,6 +185,7 @@ export const BOOTH_TEXT_SCREENS = [
       print_sent: "Strip sudah dikirim ke printer.",
       print_failed: "Pengiriman ke printer gagal.",
       print_pending: "Mengirim strip final ke printer...",
+      print_skipped: "Cetak otomatis nonaktif.",
       preparing: "Menyusun hasil...",
       print_save: "Cetak & Simpan ✨",
       print_tab: "Strip cetak",
