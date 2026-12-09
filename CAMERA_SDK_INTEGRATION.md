@@ -34,8 +34,13 @@ environment variable `EVENT_BOOTH_CANON_EDSDK_DLL` to the absolute path of
 Connect the EOS 600D over USB, close EOS Utility if it is using the camera,
 and select **Canon EOS** in **Admin → Kamera**. For a capture test, use JPEG
 or RAW+JPEG in the camera's image quality menu. The bridge transfers a JPEG
-to the backend with Canon's Save to Host mode. The camera's own controls
-remain available for exposure settings.
+to the backend with Canon's Save to Host mode.
+
+Use **Admin → Kamera** or **Pengaturan Kamera** on the capture screen in
+Photobooth Admin mode to apply ISO, shutter speed, aperture, and white balance.
+For shutter speed and aperture together, set the camera dial to M. Supported
+values depend on the camera, lens, and shooting mode. The application reports
+which controls the camera accepted.
 
 ## FC.SDK live view
 
@@ -46,8 +51,9 @@ Devices driver. **Canon EOS** is also available for existing EDSDK setups.
 
 
 The FC.SDK bridge uses USB on macOS and Windows Portable Devices on Windows.
-It supports live view, JPEG capture, and tap-to-focus on models that advertise
-live-view autofocus. Set the camera to JPEG or RAW+JPEG. The bridge clears
+It supports live view, JPEG capture, exposure and white balance controls, and
+tap-to-focus on models that advertise live-view autofocus. Set the camera to
+JPEG or RAW+JPEG. The bridge clears
 leftover host transfers before the next shot and retries transient
 `DeviceBusy` responses on camera preparation, without repeating the shutter action.
 

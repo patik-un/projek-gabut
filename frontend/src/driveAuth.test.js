@@ -1,6 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { runDriveLogin } from "./driveAuth.js";
+import * as driveAuth from "./driveAuth.js";
+
+const { getAdminFirstName, runDriveLogin } = driveAuth;
+
+test("admin shows the active account's first name and falls back when only email is available", () => {
+  assert.equal(getAdminFirstName({ name: "  Rina   Putri  ", email: "rina@example.com" }), "Rina");
+  assert.equal(getAdminFirstName({ name: "Budi", email: "budi@example.com" }), "Budi");
+  assert.equal(getAdminFirstName({ name: "operator@example.com", email: "operator@example.com" }), "Operator");
+  assert.equal(getAdminFirstName(null), "Operator");
+});
 
 const API_URL = "http://localhost:8000";
 const readyDrive = {
@@ -62,12 +71,47 @@ function requests({ trigger = triggerResponse(), status = statusResponse(), conn
 }
 
 test("returns the validated connect status and operator after browser login", async () => {
-  const refreshedDrive = { ...readyDrive, expired: false, has_refresh_token: false };
+  const refreshedDrive = { ...readyDrive, expired: false, has_refresh_token: false, login_attempt_id: 7 };
   const result = await runDriveLogin(flowOptions(requests({
-    status: statusResponse({ ...readyDrive, valid: false, expired: true }),
+    trigger: response({ success: true, login_attempt_id: 7 }),
+    status: statusResponse({ ...readyDrive, valid: false, expired: true, login_attempt_id: 7 }),
     connect: connectResponse({ drive: refreshedDrive }),
   })));
   assert.deepEqual(result, { success: true, drive: refreshedDrive, user });
+});
+
+test("reopening restores a refreshable Drive session without triggering browser login", async () => {
+  const calls = [];
+  const result = await runDriveLogin(flowOptions(async (url, options) => {
+    const path = url.slice(API_URL.length);
+    calls.push(path);
+    if (path === "/system/health") return { ok: true };
+    if (path === "/auth/drive/status") return statusResponse({ ...readyDrive, valid: false, expired: true });
+    assert.equal(path, "/auth/drive/connect");
+    assert.equal(options.method, "POST");
+    return connectResponse();
+  }, { restoreOnly: true, startBackend: async () => {} }));
+  assert.deepEqual(result.user, user);
+  assert.deepEqual(calls, ["/system/health", "/auth/drive/status", "/auth/drive/connect"]);
+});
+
+test("automatic restore leaves a signed-out user at the login screen", async () => {
+  const result = await runDriveLogin(flowOptions(async (url) => {
+    assert.equal(url, `${API_URL}/auth/drive/status`);
+    return statusResponse({ ...readyDrive, token_exists: false });
+  }, { restoreOnly: true }));
+  assert.equal(result, null);
+});
+
+test("automatic restore waits for a concurrent refresh and leaves revoked sessions signed out", async () => {
+  const statuses = [409, 401];
+  const result = await runDriveLogin(flowOptions(async (url) => {
+    if (url === `${API_URL}/auth/drive/status`) return statusResponse();
+    assert.equal(url, `${API_URL}/auth/drive/connect`);
+    return { ...response({ success: false }, false), status: statuses.shift() };
+  }, { restoreOnly: true }));
+  assert.equal(result, null);
+  assert.deepEqual(statuses, []);
 });
 
 test("HTTP 200 success:false never authenticates an existing token", async () => {
@@ -102,6 +146,28 @@ test("a failed status response cannot authenticate its stale token payload", asy
     status: response({ success: false, message: "Status gagal", drive: readyDrive }),
     connect: () => assert.fail("must not connect after failed status"),
   }))), /Status gagal/);
+});
+
+test("a denied account attempt stops polling and explains the failure", async () => {
+  const message = "Google menolak akses Google Drive untuk akun ini.";
+  let polls = 0;
+  await assert.rejects(runDriveLogin(flowOptions(requests({
+    trigger: response({ success: true, login_attempt_id: 7 }),
+    status: () => {
+      polls += 1;
+      return statusResponse({ token_exists: false, login_attempt_id: 7, login_error: message });
+    },
+    connect: () => assert.fail("must not connect a rejected account"),
+  }))), { message });
+  assert.equal(polls, 1);
+});
+
+test("an account switch ignores a ready token from a different login attempt", async () => {
+  await assert.rejects(runDriveLogin(flowOptions(requests({
+    trigger: response({ success: true, login_attempt_id: 7 }),
+    status: statusResponse({ ...readyDrive, login_attempt_id: 8 }),
+    connect: () => assert.fail("must not connect a different account attempt"),
+  }))), /Sesi login Google Drive berubah/);
 });
 
 test("an incomplete token keeps polling until the login deadline", async () => {

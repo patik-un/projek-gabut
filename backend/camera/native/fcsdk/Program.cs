@@ -54,10 +54,20 @@ sealed class PreviewBridge(CancellationTokenSource connectionLost)
 
                 string? command;
                 string? outputPath = null;
+                JsonElement settings = default;
                 try
                 {
                     using var request = JsonDocument.Parse(line);
                     command = request.RootElement.GetProperty("command").GetString();
+                    if (command == "settings")
+                    {
+                        settings = request.RootElement.GetProperty("settings").Clone();
+                        if (settings.ValueKind != JsonValueKind.Object)
+                        {
+                            Reply(new { success = false, message = "Pengaturan kamera tidak valid." });
+                            continue;
+                        }
+                    }
                     if (command == "capture")
                     {
                         if (!request.RootElement.TryGetProperty("output_path", out var outputPathElement) ||
@@ -75,7 +85,7 @@ sealed class PreviewBridge(CancellationTokenSource connectionLost)
                     continue;
                 }
 
-                if (command is not ("status" or "preview" or "capture" or "autofocus"))
+                if (command is not ("status" or "preview" or "capture" or "autofocus" or "settings"))
                 {
                     Reply(new { success = false, message = "Perintah FC.SDK tidak didukung." });
                     continue;
@@ -85,7 +95,7 @@ sealed class PreviewBridge(CancellationTokenSource connectionLost)
                 {
                     var timeoutDuration = command == "capture"
                         ? TimeSpan.FromSeconds(35)
-                        : TimeSpan.FromSeconds(4);
+                        : TimeSpan.FromSeconds(command == "settings" ? 6 : 4);
                     using var timeout = CancellationTokenSource.CreateLinkedTokenSource(connectionLost.Token);
                     timeout.CancelAfter(timeoutDuration);
                     await ConnectAsync(timeout.Token);
@@ -94,7 +104,7 @@ sealed class PreviewBridge(CancellationTokenSource connectionLost)
                         Reply(new
                         {
                             success = true, connected = true, camera = new { model = camera!.Model },
-                            capabilities = new { preview = true, capture = true, settings = false, autofocus = camera.SupportsLiveViewAutoFocus }
+                            capabilities = new { preview = true, capture = true, settings = true, autofocus = camera.SupportsLiveViewAutoFocus }
                         });
                     }
                     else if (command == "preview")
@@ -116,6 +126,10 @@ sealed class PreviewBridge(CancellationTokenSource connectionLost)
                         Reply(focusResult == EdsError.OK
                             ? (object)new { success = true }
                             : new { success = false, message = $"FC.SDK gagal meminta autofokus: {focusResult}." });
+                    }
+                    else if (command == "settings")
+                    {
+                        await ApplySettingsAsync(settings, timeout.Token);
                     }
                     else
                     {
@@ -205,6 +219,69 @@ sealed class PreviewBridge(CancellationTokenSource connectionLost)
         if (result != EdsError.OK)
             throw new IOException($"FC.SDK gagal menghentikan autofokus: {result}.");
         autofocusRequested = false;
+    }
+
+    private async Task ApplySettingsAsync(JsonElement settings, CancellationToken token)
+    {
+        var active = camera!;
+        var applied = new List<string>();
+        var rejected = new List<string>();
+
+        string? Value(string name) =>
+            settings.TryGetProperty(name, out var value) ? value.ToString() : null;
+
+        async Task<bool> ApplyAsync(string label, Func<CancellationToken, Task<EdsError>> write)
+        {
+            var result = await RetryBusyAsync(active, write, token);
+            if (result == EdsError.OK)
+            {
+                applied.Add(label);
+                return true;
+            }
+            rejected.Add(label);
+            return false;
+        }
+
+        if (Value("iso") is { } iso)
+        {
+            if (Enum.TryParse(iso == "auto" ? "Auto" : $"ISO_{iso}", out EdsISOSpeed speed))
+                await ApplyAsync("ISO", ct => active.SetISOAsync(speed, ct));
+            else
+                rejected.Add("ISO");
+        }
+        if (Value("shutter_speed") is { } shutter && shutter != "auto")
+        {
+            if (Enum.TryParse($"Tv_{shutter.Replace('/', '_')}", out EdsTv speed))
+                await ApplyAsync("Shutter speed", ct => active.SetShutterSpeedAsync(speed, ct));
+            else
+                rejected.Add("Shutter speed");
+        }
+        if (Value("aperture") is { } aperture && aperture != "auto")
+        {
+            if (aperture.StartsWith("f/") && Enum.TryParse($"Av_{aperture[2..].Replace('.', '_')}", out EdsAv stop))
+                await ApplyAsync("Aperture", ct => active.SetApertureAsync(stop, ct));
+            else
+                rejected.Add("Aperture");
+        }
+        if (Value("white_balance_mode") is { } whiteBalance)
+        {
+            if (whiteBalance == "auto")
+                await ApplyAsync("White balance", ct => active.SetWhiteBalanceAsync(EdsWhiteBalance.Auto, ct));
+            else if (whiteBalance == "manual" && uint.TryParse(Value("white_balance_kelvin"), out var kelvin)
+                && kelvin is >= 2800 and <= 10000 && kelvin % 100 == 0)
+            {
+                if (await ApplyAsync("Mode white balance", ct => active.SetWhiteBalanceAsync(EdsWhiteBalance.ColorTemperature, ct)))
+                    await ApplyAsync("Suhu warna", ct => active.SetColorTemperatureAsync(kelvin, ct));
+            }
+            else
+                rejected.Add("White balance");
+        }
+
+        var messages = new List<string>();
+        if (applied.Count > 0) messages.Add($"Diterapkan: {string.Join(", ", applied)}.");
+        if (rejected.Count > 0) messages.Add($"Ditolak kamera: {string.Join(", ", rejected)}.");
+        Reply(new { success = true, applied, rejected, message = messages.Count > 0
+            ? string.Join(" ", messages) : "Pilih pengaturan kamera." });
     }
 
     private static async Task<EdsError> RetryBusyAsync(

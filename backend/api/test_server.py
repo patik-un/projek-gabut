@@ -385,6 +385,32 @@ class LocalApiTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(json.loads(body)["success"])
             manager.autofocus.assert_called_once_with()
 
+    async def test_camera_settings_updates_props_and_dispatches_to_provider(self):
+        with patch.object(self.server, "camera_manager") as manager:
+            manager.selected = "webcam"
+            before_version = self.server.camera_props_version
+            status, _, body = await request_app(
+                self.server.app,
+                "POST",
+                "/camera/settings",
+                {"CAP_PROP_EXPOSURE": -4, "exposure_mode": "manual", "iso": 400},
+            )
+            self.assertEqual(status, 200)
+            parsed = json.loads(body)
+            self.assertTrue(parsed["success"])
+            self.assertEqual(self.server.camera_props_version, before_version + 1)
+
+            manager.selected = "canon_edsdk"
+            manager.apply_settings.return_value = {"message": "OK"}
+            status, _, body = await request_app(
+                self.server.app,
+                "POST",
+                "/camera/settings",
+                {"exposure_mode": "manual"},
+            )
+            self.assertEqual(status, 200)
+            manager.apply_settings.assert_called_once_with({"exposure_mode": "manual"})
+
     async def test_drive_upload_retry_reuses_local_files(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(self.server, "PHOTOBOOTH_STRIP_DIR", folder), \
              patch.object(self.server, "create_drive_folder", return_value={"id": "retry-folder"}):
@@ -588,6 +614,16 @@ class LocalApiTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(saved["pose_count"], 4)
             self.assertEqual(saved["slots"], slots)
 
+    async def test_drive_connect_reports_invalid_session_without_triggering_login(self):
+        with (
+            patch.object(self.server, "get_drive_user_profile", side_effect=self.server.DriveLoginRequired),
+            patch.object(self.server, "force_drive_login") as login,
+        ):
+            status, _, body = await request_app(self.server.app, "POST", "/auth/drive/connect")
+        self.assertEqual(status, 401)
+        self.assertFalse(json.loads(body)["success"])
+        login.assert_not_called()
+
     async def test_unrelated_website_cannot_read_or_mutate_the_local_api(self):
         for origin in ["https://unrelated.example", "null", "http://localhost:1420.evil.example"]:
             with self.subTest(origin=origin):
@@ -687,6 +723,7 @@ class LocalApiTest(unittest.IsolatedAsyncioTestCase):
              patch.object(self.server.threading, "Thread") as thread:
             response = self.server.trigger_drive_login()
             self.assertTrue(response["success"])
+            self.assertEqual(response["login_attempt_id"], 7)
             reserve.assert_called_once_with()
             thread.call_args.kwargs["target"]()
             login.assert_called_once_with(expected_generation=7)

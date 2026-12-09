@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { loadStoredCameraSettings } from "./cameraSettings.js";
+import { getStripPhotoPlacement } from "./stripPhotoPlacement.js";
 import { createRequire } from "node:module";
 import test from "node:test";
 import vm from "node:vm";
@@ -30,6 +32,7 @@ function appHandler(name, context) {
   context.captureOnly ??= false;
   context.retakeTarget ??= null;
   context.captureInFlightRef ??= { current: false };
+  context.cameraSettingsInFlightRef ??= { current: false };
   context.captureSessionRevisionRef ??= { current: 0 };
   context.setStreamVersion ??= () => {};
   context.setCaptureReviewAttempts ??= () => {};
@@ -71,6 +74,34 @@ test("permanent Drive delivery errors stop polling and show an actionable failur
   assert.equal(context.status, "Folder tujuan tidak ditemukan");
   assert.equal(timers.length, 1);
   cleanup();
+});
+
+test("the Photobooth header button enters and exits fullscreen without changing steps", () => {
+  const root = app.body.body.at(-1).argument;
+  const header = root.children.find((node) => node.openingElement?.name.name === "header");
+  const { transformSync } = require("esbuild");
+  const code = transformSync(`(${source.slice(header.start, header.end)})`, {
+    loader: "jsx", jsxFactory: "React.createElement", jsxFragment: "React.Fragment",
+  }).code;
+  const fullscreenChanges = [];
+  const context = {
+    React, sisikitaCompanyLogo: "/logo.png", activeView: "photobooth", photoboothStep: 3,
+    photoboothStepItems: [{ step: 3, label: "Kamera" }], sessionTimeExpired: false,
+    isRenderingPhotoboothPreview: false, setActiveView: () => assert.fail("view changed"),
+    setPhotoboothStep: () => assert.fail("step changed"),
+    boothFullscreen: { fullscreen: false, change: (value) => fullscreenChanges.push(value) },
+  };
+  for (const fullscreen of [false, true]) {
+    context.boothFullscreen.fullscreen = fullscreen;
+    context.fullscreenLabel = appHandler("fullscreenLabel", context);
+    const element = vm.runInNewContext(code, context);
+    const button = element.props.children.find((child) => child?.props?.className === "booth-fullscreen-toggle");
+    assert.equal(button?.props["aria-label"], fullscreen ? "Keluar dari fullscreen" : "Masuk fullscreen");
+    button.props.onClick();
+  }
+  assert.deepEqual(fullscreenChanges, [true, false]);
+  context.activeView = "admin";
+  assert.doesNotMatch(renderToStaticMarkup(vm.runInNewContext(code, context)), /booth-fullscreen-toggle/);
 });
 
 function sessionContext() {
@@ -306,19 +337,21 @@ test("double-strip capture sends a three-photo limit and stops after the third p
   assert.equal(requests.length, 1);
 });
 
-test("double-strip composition reuses three photos as 1,2,3 and 3,1,2 with their effects and crops", async () => {
+test("double-strip composition fills each slot and reuses photos in the correct order", async () => {
   const drawnPhotos = [];
   const loadedPhotos = [];
   const cutLines = [];
   const makeCanvas = () => {
     let translation;
+    let rotation;
     const drawing = {
-      fillRect() {}, save() {}, restore() {}, clip() {}, fill() {}, stroke() {}, rotate() {},
+      fillRect() {}, save() {}, restore() {}, clip() {}, fill() {}, stroke() {},
+      rotate(angle) { rotation = angle; },
       setLineDash() {}, beginPath() {}, moveTo(x, y) { cutLines.push([x, y]); },
       lineTo(x, y) { cutLines.push([x, y]); },
       translate(x, y) { translation = [x, y]; },
-      drawImage(image) {
-        if (image.photo) drawnPhotos.push({ photo: image.photo, filter: this.filter, translation });
+      drawImage(image, _x, _y, width, height) {
+        if (image.photo) drawnPhotos.push({ photo: image.photo, filter: this.filter, translation, rotation, width, height });
       },
     };
     return { getContext: () => drawing, toDataURL: () => "data:image/jpeg;base64,output" };
@@ -330,7 +363,11 @@ test("double-strip composition reuses three photos as 1,2,3 and 3,1,2 with their
     activeStripSlots: [10, 40, 70].map((top) => ({ left: 10, top, width: 80, height: 15 })),
     filledStripSlotCount: 3, activePaperConfig: { width: 1200, height: 1800 },
     STRIP_MIN_SLOT_SIZE: 1200, STRIP_MAX_RENDER_SCALE: 2, STRIP_SLOTS: [{ width: 80 }],
-    templatePhotoAdjustments: [10, 20, 30].map((x) => ({ x, y: 0, scale: 100 })),
+    templatePhotoAdjustments: [
+      { x: 10, y: 0, scale: 100 },
+      { x: 20, y: 80, scale: 100, rotation: 90 },
+      { x: -75, y: 50, scale: 150 },
+    ],
     DEFAULT_SLOT_ADJUSTMENT: { x: 0, y: 0, scale: 100 }, photoEffectMap: ["natural", "warm", "mono"],
     getPhotoboothEffect: (id) => ({ filter: id }), studioFrameColor: "white", streamVersion: 1,
     stripDoodles: [], stripDecorations: [], stripTexts: [], photoboothAdminSettings: {},
@@ -338,9 +375,9 @@ test("double-strip composition reuses three photos as 1,2,3 and 3,1,2 with their
     loadImage: async (url) => {
       const photo = url.split("?")[0];
       loadedPhotos.push(photo);
-      return { image: { photo, width: 1200, height: 675 } };
+      return { image: { photo, width: 1200, height: 900 } };
     },
-    traceRoundedRect() {}, drawRoundedRectRing() {}, drawDecorationsToContext() {},
+    getStripPhotoPlacement, traceRoundedRect() {}, drawRoundedRectRing() {}, drawDecorationsToContext() {},
   };
   context.photoboothCaptureCount = appHandler("photoboothCaptureCount", context);
   context.getPhotoboothSideSlotIndex = appHandler("getPhotoboothSideSlotIndex", context);
@@ -348,7 +385,15 @@ test("double-strip composition reuses three photos as 1,2,3 and 3,1,2 with their
   const result = await appHandler("renderPhotoboothStrip", context)();
   assert.deepEqual(drawnPhotos.map((draw) => draw.photo), ["photo-1", "photo-2", "photo-3", "photo-3", "photo-1", "photo-2"]);
   assert.deepEqual(drawnPhotos.map((draw) => draw.filter), ["natural", "warm", "mono", "mono", "natural", "warm"]);
-  assert.deepEqual(drawnPhotos.map((draw) => draw.translation[0]), [696, 792, 888, 888, 696, 792]);
+  assert.equal(drawnPhotos[1].rotation, Math.PI / 2);
+  const centerY = [630, 1710, 2790];
+  drawnPhotos.forEach((draw, index) => {
+    const horizontalOffset = Math.abs(draw.translation[0] - 600);
+    const verticalOffset = Math.abs(draw.translation[1] - centerY[index % 3]);
+    const [width, height] = draw.rotation ? [draw.height, draw.width] : [draw.width, draw.height];
+    assert.ok(width >= 960 + 2 * horizontalOffset - 0.001);
+    assert.ok(height >= 540 + 2 * verticalOffset - 0.001);
+  });
   assert.deepEqual(loadedPhotos, ["photo-1", "photo-2", "photo-3"]);
   assert.deepEqual(cutLines, [[1200, 0], [1200, 3600]]);
   assert.equal(result.width, 2400);
@@ -631,14 +676,16 @@ test("cached PNGs load directly without a fetch that packaged CSP would block", 
   assert.ok(result.image instanceof TestImage);
 });
 
-test("paper changes invalidate the final strip composite", () => {
+test("paper and the admin Beauty Glow setting invalidate the final strip composite", () => {
   const context = { selectedPhotoboothStrip: { id: "one" }, activePhotoboothTemplate: {},
     photoboothPhotoCount: 1, photoboothSlotCaptures: [], slotPhotoMap: [], templatePhotoAdjustments: [],
     photoEffectMap: [], stripDecorations: [], stripTexts: [], stripDoodles: [], studioFrameColor: "white",
-    doubleStripEnabled: false };
+    doubleStripEnabled: false, beautyGlowEnabled: false };
   const first = appHandler("photoboothCompositionKey", { ...context, activePaperSize: "3r" });
   const second = appHandler("photoboothCompositionKey", { ...context, activePaperSize: "4r" });
   assert.notEqual(first, second);
+  const glow = appHandler("photoboothCompositionKey", { ...context, activePaperSize: "3r", beautyGlowEnabled: true });
+  assert.notEqual(first, glow);
 });
 
 function studioFilterContext(scope = "all") {
@@ -767,7 +814,7 @@ test("photo resizing changes only the selected source slot and respects zoom lim
   resize(500);
   assert.equal(state.adjustments[2].scale, 240);
   resize(0);
-  assert.equal(state.adjustments[2].scale, 50);
+  assert.equal(state.adjustments[2].scale, 100);
   resize(100);
   resize(NaN);
   assert.equal(state.adjustments[2].scale, 100);
@@ -842,16 +889,11 @@ test("clearing compression files does not access a missing input reference", () 
 });
 
 test("camera white balance uses a valid default for missing or corrupt saved settings", () => {
-  const declaration = app.body.body
-    .filter((node) => node.type === "VariableDeclaration")
-    .flatMap((node) => node.declarations)
-    .find((node) => node.id.type === "ArrayPattern" && node.id.elements[0].name === "cameraWhiteBalance");
-  const initializer = declaration.init.arguments[0];
   for (const [stored, expected] of [[null, 5600], ["bad", 5600], ["0", 5600], ["Infinity", 5600], ["6500", 6500]]) {
-    const initialize = vm.runInNewContext(`(${source.slice(initializer.start, initializer.end)})`, {
-      window: { localStorage: { getItem: () => stored } },
+    const settings = loadStoredCameraSettings({
+      getItem: (key) => (key === "photobooth_cam_wb" ? stored : null),
     });
-    assert.equal(initialize(), expected, `stored white balance: ${stored}`);
+    assert.equal(settings.whiteBalance, expected, `stored white balance: ${stored}`);
   }
 });
 
@@ -988,10 +1030,11 @@ test('live camera remains mounted while showing the captured photo for review', 
   const context={React,showResult:true,latestCapture:{image_url:'http://test/photo.jpg',filename:'photo.jpg'},streamVersion:1,
     attachCameraVideoElement(){},cameraPreviewSource:'browser',handleBrowserCameraReady(){},handleBackendCameraLoad(){},handleBackendCameraError(){},
     backendReady:true,API_URL:'http://test',cameraActive:true,captureOnly:false,captures:[{}],photoboothCaptureCount:1,retakeTarget:null,
-    autoCaptureReady:false,autoCaptureCountdown:null};
+    autoCaptureReady:false,autoCaptureCountdown:null, captureGlowStyle: { filter: "brightness(1.09)" }};
   const html=renderToStaticMarkup(vm.runInNewContext(code,context));
   assert.match(html,/<video/,'review must not detach the playing camera and reset readiness');
   assert.match(html,/capture-result-photo/);
+  assert.equal((html.match(/filter:brightness\(1\.09\)/g) || []).length, 2);
   assert.doesNotMatch(html,/Ketuk untuk fokus/);
   Object.assign(context, { showResult: false, photoboothAdminSettings: { tapAutofocus: true },
     selectedCameraProvider: { capabilities: { autofocus: true } }, cameraPreviewReady: true,

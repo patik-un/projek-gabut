@@ -127,7 +127,7 @@ class NativeSdkBridgeProvider:
             "capabilities": {
                 "preview": result.get("capabilities", {}).get("preview") or True,
                 "capture": True,
-                "settings": result.get("capabilities", {}).get("settings") or True,
+                "settings": result.get("capabilities", {}).get("settings", True),
                 "autofocus": result.get("capabilities", {}).get("autofocus") is True,
             },
             "last_seen_at": self.last_seen_at,

@@ -1,5 +1,10 @@
 const authError = (name, message) => Object.assign(new Error(message), { name });
 
+export function getAdminFirstName(user) {
+  const name = user?.name?.trim();
+  return name && !name.includes("@") ? name.split(/\s+/, 1)[0] : "Operator";
+}
+
 export const isDriveAuthReady = (drive) => Boolean(
   drive?.configured &&
     drive?.token_exists &&
@@ -25,6 +30,7 @@ export async function runDriveLogin({
   apiUrl,
   signal,
   startBackend,
+  restoreOnly = false,
   fetchImpl = globalThis.fetch,
   now = Date.now,
   sleep = delay,
@@ -105,7 +111,7 @@ export async function runDriveLogin({
     });
     const data = await response.json();
     if (!response.ok || data?.success !== true) {
-      throw new Error(data?.message || "Gagal menghubungkan Google Drive");
+      throw Object.assign(new Error(data?.message || "Gagal menghubungkan Google Drive"), { status: response.status });
     }
     return data;
   }, timeout);
@@ -116,6 +122,20 @@ export async function runDriveLogin({
       ? "Server tidak merespons. Silakan coba lagi."
       : "Login Google Drive kehabisan waktu. Silakan coba lagi dan selesaikan login di browser."
   );
+  const connect = async () => {
+    while (true) {
+      try {
+        const connection = await request("/auth/drive/connect", "POST");
+        if (!isDriveAuthReady(connection.drive) || !connection.drive.valid) {
+          throw new Error("Token Google Drive belum siap. Silakan login kembali.");
+        }
+        return connection;
+      } catch (error) {
+        if (error.status !== 409) throw error;
+        await pause(pollIntervalMs);
+      }
+    }
+  };
   try {
     checkActive();
     if (startBackend) {
@@ -139,20 +159,37 @@ export async function runDriveLogin({
       setDeadline(timeoutMs, "Login Google Drive kehabisan waktu. Silakan coba lagi dan selesaikan login di browser.");
     }
 
-    await request("/auth/drive/login-trigger", "POST");
+    if (restoreOnly) {
+      const status = await request("/auth/drive/status", undefined, 5000);
+      if (!isDriveAuthReady(status.drive)) return null;
+      try {
+        return await connect();
+      } catch (error) {
+        if (error.status === 401) return null;
+        throw error;
+      }
+    }
+
+    const { login_attempt_id: attemptId } = await request("/auth/drive/login-trigger", "POST");
+    const checkAttempt = (drive) => {
+      if (attemptId == null) return;
+      if (drive?.login_attempt_id !== attemptId) {
+        throw new Error("Sesi login Google Drive berubah. Silakan coba lagi.");
+      }
+      if (drive.login_error) throw new Error(drive.login_error);
+    };
     checkActive();
     onWaiting();
     while (true) {
       await pause(pollIntervalMs);
       const status = await request("/auth/drive/status", undefined, 5000);
+      checkAttempt(status.drive);
       if (!isDriveAuthReady(status.drive)) continue;
 
       checkActive();
       onValidating();
-      const connection = await request("/auth/drive/connect", "POST");
-      if (!isDriveAuthReady(connection.drive)) {
-        throw new Error("Token Google Drive belum siap. Silakan login kembali.");
-      }
+      const connection = await connect();
+      checkAttempt(connection.drive);
       return connection;
     }
   } finally {

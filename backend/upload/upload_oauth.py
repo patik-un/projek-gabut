@@ -4,6 +4,7 @@ import threading
 import time
 import traceback
 import json
+from functools import partial
 
 import httplib2
 from googleapiclient.discovery import build
@@ -14,6 +15,7 @@ from google_auth_oauthlib.flow import InstalledAppFlow
 from google.auth.exceptions import RefreshError
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
+from oauthlib.oauth2 import AccessDeniedError
 
 from runtime_paths import get_backend_dir
 
@@ -36,6 +38,7 @@ LEGACY_TOKEN_FILE = os.path.join(AUTH_DIR, "token.pickle")
 
 DRIVE_FOLDER_ID = "1Y-A_3AIaLYGn2nrlKiIA9-OEFZPo9neE"
 DRIVE_HTTP_TIMEOUT_SECONDS = 180
+DRIVE_BROWSER_LOGIN_TIMEOUT_SECONDS = 110
 DRIVE_UPLOAD_CHUNK_SIZE = 1 * 1024 * 1024
 DRIVE_SIMPLE_UPLOAD_MAX_SIZE = 50 * 1024 * 1024
 
@@ -47,6 +50,8 @@ _drive_service = None
 _auth_generation = 0
 _pending_auth_generation = None
 _pending_auth_started = False
+_browser_login_generation = None
+_browser_login_error = None
 _drive_lock = threading.Lock()
 _upload_lock = threading.Lock()
 
@@ -55,6 +60,15 @@ class DriveUploadError(Exception):
     def __init__(self, message, retryable=True):
         super().__init__(message)
         self.retryable = retryable
+
+
+class DriveLoginRequired(DriveUploadError):
+    def __init__(self):
+        super().__init__("Login diperlukan untuk mengakses Google Drive.")
+
+
+class DriveAuthInProgress(DriveUploadError):
+    pass
 
 
 def credentials_have_required_scopes(creds):
@@ -77,9 +91,12 @@ def reset_drive_service():
 def _clear_drive_auth_locked():
     global _drive_service, _auth_generation
     global _pending_auth_generation, _pending_auth_started
+    global _browser_login_generation, _browser_login_error
     _auth_generation += 1
     _pending_auth_generation = None
     _pending_auth_started = False
+    _browser_login_generation = None
+    _browser_login_error = None
     _drive_service = None
     removed = True
     for path in (TOKEN_FILE, LEGACY_TOKEN_FILE):
@@ -99,11 +116,12 @@ def remove_drive_token():
 
 def reserve_drive_login():
     """Reserve a login before dispatch so logout can cancel an unstarted worker."""
-    global _pending_auth_generation
+    global _pending_auth_generation, _browser_login_generation
     with _drive_lock:
         if not _clear_drive_auth_locked():
             raise OSError("Gagal menghapus sesi Google Drive sebelumnya")
         _pending_auth_generation = _auth_generation
+        _browser_login_generation = _auth_generation
         return _auth_generation
 
 
@@ -116,7 +134,7 @@ def _check_auth_generation_locked(generation):
 
 
 def _auth_in_progress_error():
-    return DriveUploadError(
+    return DriveAuthInProgress(
         "Login Google Drive sedang berlangsung. Tunggu sampai selesai.",
         retryable=True,
     )
@@ -183,6 +201,7 @@ def force_drive_login(expected_generation=None):
     membatalkan login. OAuth tidak memegang lock yang diperlukan oleh logout.
     """
     global _drive_service, _pending_auth_generation, _pending_auth_started
+    global _browser_login_error
     generation = (
         reserve_drive_login()
         if expected_generation is None
@@ -198,7 +217,15 @@ def force_drive_login(expected_generation=None):
 
     try:
         flow = InstalledAppFlow.from_client_secrets_file(CLIENT_SECRET_FILE, SCOPES)
-        creds = flow.run_local_server(port=0, prompt="select_account")
+        creds = flow.run_local_server(
+            port=0,
+            prompt="select_account consent",
+            access_type="offline",
+            timeout_seconds=DRIVE_BROWSER_LOGIN_TIMEOUT_SECONDS,
+            authorization_prompt_message=None,
+        )
+        if not creds.refresh_token or not credentials_have_required_scopes(creds):
+            raise DriveUploadError("Google Drive tidak memberikan akses yang diperlukan.", retryable=False)
 
         with _drive_lock:
             _check_auth_generation_locked(generation)
@@ -206,50 +233,63 @@ def force_drive_login(expected_generation=None):
             _drive_service = None
             _pending_auth_generation = None
             _pending_auth_started = False
+    except Exception as error:
+        with _drive_lock:
+            if _pending_auth_generation == generation:
+                _browser_login_error = (
+                    "Google menolak akses Google Drive. Pilih akun yang diizinkan dan setujui akses di browser."
+                    if isinstance(error, AccessDeniedError)
+                    else "Login Google Drive belum berhasil. Periksa pesan di browser lalu coba lagi."
+                )
+        raise
     finally:
         _finish_auth_attempt(generation)
 
 
 def get_drive_auth_status():
-    creds = load_saved_credentials()
-
-    return {
-        "configured": os.path.exists(CLIENT_SECRET_FILE),
-        "token_exists": os.path.exists(TOKEN_FILE),
-        "legacy_token_requires_login": bool(not creds and os.path.exists(LEGACY_TOKEN_FILE)),
-        "valid": bool(creds and creds.valid),
-        "expired": bool(creds and creds.expired),
-        "has_refresh_token": bool(creds and creds.refresh_token),
-        "has_required_scopes": credentials_have_required_scopes(creds),
-        "scopes": list(getattr(creds, "scopes", None) or []),
-    }
+    with _drive_lock:
+        creds = load_saved_credentials()
+        return {
+            "configured": os.path.exists(CLIENT_SECRET_FILE),
+            "token_exists": os.path.exists(TOKEN_FILE),
+            "legacy_token_requires_login": bool(not creds and os.path.exists(LEGACY_TOKEN_FILE)),
+            "valid": bool(creds and creds.valid),
+            "expired": bool(creds and creds.expired),
+            "has_refresh_token": bool(creds and creds.refresh_token),
+            "has_required_scopes": credentials_have_required_scopes(creds),
+            "scopes": list(getattr(creds, "scopes", None) or []),
+            "login_attempt_id": _browser_login_generation,
+            "login_error": _browser_login_error,
+        }
 
 
 def get_drive_user_profile():
-    service = get_drive_service()
-    if service is None:
-        return {
-            "email": None,
-            "name": "Operator",
-            "picture": None,
-        }
+    service = get_drive_service(interactive=False)
+    creds = load_saved_credentials()
+    if not creds or not creds.valid:
+        raise DriveLoginRequired()
 
     try:
+        http = AuthorizedHttp(creds, http=httplib2.Http(timeout=5))
         about = service.about().get(
             fields="user(displayName,emailAddress,photoLink)"
-        ).execute()
+        ).execute(http=http)
         user = about.get("user") or {}
         return {
             "email": user.get("emailAddress"),
             "name": user.get("displayName") or user.get("emailAddress") or "Operator",
             "picture": user.get("photoLink"),
         }
-    except Exception:
-        return {
-            "email": None,
-            "name": "Operator",
-            "picture": None,
-        }
+    except HttpError as error:
+        if error.resp.status == 401:
+            raise DriveLoginRequired() from error
+    except RefreshError as error:
+        if not error.retryable:
+            raise DriveLoginRequired() from error
+    except (OSError, httplib2.HttpLib2Error):
+        pass
+
+    return {"email": None, "name": "Operator", "picture": None}
 
 
 def get_http_error_detail(error):
@@ -305,7 +345,7 @@ def is_redirect_missing_location(error):
     )
 
 
-def get_drive_service():
+def get_drive_service(*, interactive=True):
     global _drive_service, _auth_generation
     global _pending_auth_generation, _pending_auth_started
     with _drive_lock:
@@ -326,13 +366,18 @@ def get_drive_service():
             creds = None
         credentials_changed = not creds or not creds.valid
         if credentials_changed:
-            if creds and creds.expired and creds.refresh_token:
+            if creds and creds.refresh_token:
                 try:
-                    creds.refresh(Request())
-                except RefreshError:
+                    request = Request()
+                    creds.refresh(request if interactive else partial(request, timeout=5))
+                except RefreshError as error:
+                    if not interactive and error.retryable:
+                        raise
                     print("🔐 Refresh token Google gagal, login ulang diperlukan.")
                     creds = None
             if not creds or not creds.valid:
+                if not interactive:
+                    raise DriveLoginRequired()
                 flow = InstalledAppFlow.from_client_secrets_file(CLIENT_SECRET_FILE, SCOPES)
                 creds = flow.run_local_server(port=0, prompt="select_account")
 
@@ -386,7 +431,7 @@ def upload_to_drive(file_path, drive_folder_id=None):
         for attempt in range(8):
             try:
                 print(f"🔁 Drive attempt {attempt + 1}/8: {file_name}")
-                service = get_drive_service()
+                service = get_drive_service(interactive=False)
 
                 if file_size <= DRIVE_SIMPLE_UPLOAD_MAX_SIZE:
                     media = MediaFileUpload(
@@ -532,7 +577,7 @@ def upload_to_drive(file_path, drive_folder_id=None):
 
 def create_drive_folder(folder_name, parent_folder_id=None, use_default_parent=True):
     with _upload_lock:
-        service = get_drive_service()
+        service = get_drive_service(interactive=False)
         metadata = {
             "name": folder_name,
             "mimeType": "application/vnd.google-apps.folder"
@@ -571,7 +616,7 @@ def share_drive_file(file_id, email):
         return None
 
     with _upload_lock:
-        service = get_drive_service()
+        service = get_drive_service(interactive=False)
 
         try:
             permission = service.permissions().create(

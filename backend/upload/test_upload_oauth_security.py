@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 from google.oauth2.credentials import Credentials
+from oauthlib.oauth2 import AccessDeniedError
 
 from upload import upload_oauth
 
@@ -27,6 +28,8 @@ class DriveTokenSecurityTest(unittest.TestCase):
             _auth_generation=0,
             _pending_auth_generation=None,
             _pending_auth_started=False,
+            _browser_login_error=None,
+            _browser_login_generation=None,
             create=True,
         )
         patches.start()
@@ -176,9 +179,23 @@ class DriveTokenSecurityTest(unittest.TestCase):
             ),
             mock.patch.object(upload_oauth, "build", return_value=object()),
         ):
-            upload_oauth.get_drive_service()
+            upload_oauth.get_drive_service(interactive=False)
 
         self.assertEqual(upload_oauth.load_saved_credentials().token, "refreshed-access-token")
+
+    def test_silent_restore_without_valid_credentials_does_not_open_browser(self):
+        credentials = self.credentials()
+        credentials.expiry -= timedelta(hours=2)
+        upload_oauth.save_credentials(credentials)
+        with (
+            mock.patch.object(Credentials, "refresh", side_effect=upload_oauth.RefreshError("invalid_grant")),
+            mock.patch.object(upload_oauth.InstalledAppFlow, "from_client_secrets_file") as make_flow,
+            self.assertRaisesRegex(upload_oauth.DriveUploadError, "Login diperlukan"),
+        ):
+            try:
+                upload_oauth.get_drive_service(interactive=False)
+            finally:
+                make_flow.assert_not_called()
 
     def start_background(self, callback):
         results, errors = [], []
@@ -292,6 +309,7 @@ class DriveTokenSecurityTest(unittest.TestCase):
         self.assertEqual(len(old_errors), 1)
         self.assertIsInstance(old_errors[0], upload_oauth.DriveUploadError)
         self.assertEqual(upload_oauth.load_saved_credentials().token, "new-login-token")
+        self.assertIsNone(upload_oauth.get_drive_auth_status()["login_error"])
 
     def test_service_helper_does_not_open_oauth_during_forced_login(self):
         forced_credentials, implicit_credentials = self.credentials(), self.credentials()
@@ -395,6 +413,44 @@ class DriveTokenSecurityTest(unittest.TestCase):
             self.assertIs(upload_oauth.get_drive_service(), service)
 
         self.assertEqual(upload_oauth.load_saved_credentials().token, "access-token")
+
+    def test_denied_browser_login_is_reported_for_its_attempt_and_cleared_on_retry(self):
+        generation = upload_oauth.reserve_drive_login()
+        with mock.patch.object(upload_oauth.InstalledAppFlow, "from_client_secrets_file") as make_flow:
+            make_flow.return_value.run_local_server.side_effect = AccessDeniedError(
+                description="private OAuth response"
+            )
+            with self.assertRaises(AccessDeniedError):
+                upload_oauth.force_drive_login(expected_generation=generation)
+            options = make_flow.return_value.run_local_server.call_args.kwargs
+
+        status = upload_oauth.get_drive_auth_status()
+        self.assertEqual(status["login_attempt_id"], generation)
+        self.assertIn("akses Google Drive", status["login_error"])
+        self.assertNotIn("private OAuth response", status["login_error"])
+        self.assertGreater(options["timeout_seconds"], 0)
+
+        next_generation = upload_oauth.reserve_drive_login()
+        status = upload_oauth.get_drive_auth_status()
+        self.assertEqual(status["login_attempt_id"], next_generation)
+        self.assertIsNone(status["login_error"])
+
+    def test_switching_accounts_requests_consent_and_saves_the_selected_session(self):
+        upload_oauth.save_credentials(self.credentials())
+        selected = self.credentials()
+        selected.token = "selected-account"
+
+        def authorize(**options):
+            self.assertEqual(set(options["prompt"].split()), {"select_account", "consent"})
+            self.assertEqual(options["access_type"], "offline")
+            return selected
+
+        with mock.patch.object(upload_oauth.InstalledAppFlow, "from_client_secrets_file") as make_flow:
+            make_flow.return_value.run_local_server.side_effect = authorize
+            upload_oauth.force_drive_login()
+
+        self.assertEqual(upload_oauth.load_saved_credentials().token, "selected-account")
+        self.assertTrue(upload_oauth.get_drive_auth_status()["has_refresh_token"])
 
     def test_failed_service_login_allows_a_later_attempt(self):
         service = object()

@@ -4936,6 +4936,39 @@ input {
   grid-column: 1 / -1;
 }
 
+.capture-session-actions {
+  min-width: 0;
+  z-index: 3;
+}
+
+.capture-camera-settings {
+  margin: 4px 12px;
+  padding: 8px 12px;
+  border: 1px solid #ffffff30;
+  border-radius: 8px;
+  background: #15191f;
+  color: #fff;
+}
+
+.capture-camera-settings summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.camera-settings-fields {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.capture-camera-settings .camera-settings-fields {
+  margin-top: 8px;
+  max-height: min(40vh, 390px);
+  overflow-y: auto;
+}
+
 .photobooth-drive-panel .step-footer {
   grid-column: 1 / -1;
 }
@@ -6474,6 +6507,100 @@ input {
 .admin-card .camera-slider-grid label span:first-child,
 .admin-card .slider-val {
   font-size: 11px;
+}
+
+.admin-camera-live-card {
+  gap: 12px;
+}
+
+.admin-camera-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  background: rgba(255, 255, 255, 0.08);
+  color: #aab2bf;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  white-space: nowrap;
+}
+
+.admin-camera-status-pill.is-live {
+  background: rgba(34, 197, 94, 0.16);
+  color: #86efac;
+  border-color: rgba(34, 197, 94, 0.35);
+}
+
+.admin-camera-live-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 8px;
+  overflow: hidden;
+  background: rgba(7, 8, 10, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  display: grid;
+  place-items: center;
+}
+
+.admin-camera-live-video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.admin-camera-live-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  text-align: center;
+  color: #9aa3b2;
+  font-size: 13px;
+  background: rgba(7, 8, 10, 0.65);
+}
+
+.admin-camera-live-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: #9aa3b2;
+  font-weight: 700;
+}
+
+.admin-camera-section {
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  border-radius: 8px;
+  background: rgba(7, 8, 10, 0.28);
+  overflow: hidden;
+}
+
+.admin-camera-section-title {
+  margin: 0;
+  padding: 10px 12px 0;
+  color: #d6dce6;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.admin-card .camera-slider-grid label.camera-select-row {
+  grid-template-columns: minmax(130px, 0.9fr) 1fr;
+}
+
+.admin-card .camera-slider-grid label.camera-select-row select {
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 8px;
+  background: rgba(7, 8, 10, 0.5);
+  color: #f0f1f3;
+  font-size: 12px;
 }
 
 /* Strip preview overlay (admin panel) */

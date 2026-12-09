@@ -57,6 +57,8 @@ class FakeCanonSdk:
         return self.write(out, U32, self.properties[prop])
 
     def EdsSetPropertyData(self, camera, prop, index, size, data):
+        if prop not in self.properties:
+            return 0x50
         self.properties[prop] = c.cast(data, c.POINTER(U32)).contents.value
         return 0
 
@@ -106,6 +108,23 @@ class FakeCanonSdk:
 
 
 class CanonBridgeTest(unittest.TestCase):
+    def test_settings_write_native_exposure_values_and_report_unsupported_controls(self):
+        sdk = FakeCanonSdk()
+        sdk.properties.update({0x402: 0, 0x405: 0x28, 0x406: 0x68, 0x106: 0})
+        output = io.StringIO()
+        request = {"command": "settings", "settings": {
+            "iso": 800, "shutter_speed": "1/125", "aperture": "f/2.8",
+            "white_balance_mode": "manual", "white_balance_kelvin": 5600,
+        }}
+        serve(CanonSession(sdk), io.StringIO(json.dumps(request)), output)
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["applied"], ["ISO", "Shutter speed", "Aperture"])
+        self.assertIn("White balance", result["rejected"])
+        self.assertEqual(sdk.properties[0x402], 0x60)
+        self.assertEqual(sdk.properties[0x405], 0x20)
+        self.assertEqual(sdk.properties[0x406], 0x70)
+        self.assertEqual(sdk.properties[0x106], 0)
+
     def test_protocol_transfers_preview_and_jpeg_and_restores_camera_properties(self):
         sdk = FakeCanonSdk()
         with tempfile.TemporaryDirectory() as directory:

@@ -9,7 +9,7 @@ from runtime_logging import configure_console_output
 
 configure_console_output()
 
-from upload.upload_oauth import DriveUploadError, upload_to_drive
+from upload.upload_oauth import DriveLoginRequired, DriveUploadError, get_drive_auth_status, upload_to_drive
 from runtime_paths import get_backend_dir
 
 BASE_DIR = get_backend_dir(__file__)
@@ -726,6 +726,10 @@ def upload_worker():
             if time.monotonic() >= next_cleanup:
                 next_cleanup = time.monotonic() + 10
                 prune_uploaded_deliveries()
+            drive = get_drive_auth_status()
+            if not (drive["has_required_scopes"] and (drive["valid"] or drive["has_refresh_token"])):
+                time.sleep(1)
+                continue
             process_pending_deliveries()
             item = get_next()
 
@@ -775,6 +779,10 @@ def upload_worker():
                     "Google Drive upload gagal: tidak ada file_id setelah semua retry"
                 )
 
+        except DriveLoginRequired as error:
+            if queue_id is not None:
+                increase_retry(queue_id, retry, last_error=str(error))
+            time.sleep(1)
         except BaseException as e:
             is_permanent_drive_error = (
                 isinstance(e, DriveUploadError)

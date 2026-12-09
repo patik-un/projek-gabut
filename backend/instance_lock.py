@@ -1,6 +1,11 @@
 """Hold an OS lock for the backend lifetime; stale files are safe to reuse."""
+import errno
 import os
 from pathlib import Path
+
+
+class InstanceAlreadyRunningError(RuntimeError):
+    pass
 
 
 def acquire_instance_lock(data_dir):
@@ -19,5 +24,8 @@ def acquire_instance_lock(data_dir):
             fcntl.flock(file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError as error:
         file.close()
-        raise RuntimeError('Backend sudah berjalan untuk folder data ini') from error
+        contention_errors = (errno.EACCES,) if os.name == 'nt' else (errno.EAGAIN, errno.EWOULDBLOCK)
+        if error.errno in contention_errors:
+            raise InstanceAlreadyRunningError('Backend sudah berjalan untuk folder data ini') from error
+        raise
     return file

@@ -22,6 +22,17 @@ SAVE_TO = 0x0000000B
 SAVE_TO_HOST = 2
 EVF_OUTPUT_DEVICE = 0x00000500
 EVF_PC = 2
+ISO_SPEED = 0x402
+APERTURE = 0x405
+SHUTTER_SPEED = 0x406
+WHITE_BALANCE = 0x106
+COLOR_TEMPERATURE = 0x107
+ISO_VALUES = {"auto": 0, 100: 0x48, 200: 0x50, 400: 0x58, 800: 0x60,
+              1600: 0x68, 3200: 0x70, 6400: 0x78}
+APERTURE_VALUES = {"f/1.8": 0x15, "f/2.0": 0x18, "f/2.8": 0x20, "f/4.0": 0x28,
+                   "f/5.6": 0x30, "f/8.0": 0x38, "f/11": 0x40}
+SHUTTER_VALUES = {"1/1000": 0x88, "1/500": 0x80, "1/250": 0x78, "1/125": 0x70,
+                  "1/60": 0x68, "1/30": 0x60, "1/15": 0x58, "1/8": 0x50, "1/4": 0x48}
 REQUEST_TRANSFER = 0x00000208
 TAKE_PICTURE = 0
 PREVIEW_RETRY_ERRORS = {0x00000081, 0x0000A102}
@@ -154,13 +165,69 @@ class CanonSession:
             if cameras:
                 self.sdk.EdsRelease(cameras)
 
-    def set_property(self, property_id, value, *, add_flag=False):
+    def read_property(self, property_id):
         previous = U32()
         self.call("EdsGetPropertyData", self.camera, property_id, 0, c.sizeof(previous), c.byref(previous))
+        return previous
+
+    def write_property(self, property_id, value):
+        updated = U32(value)
+        self.call("EdsSetPropertyData", self.camera, property_id, 0, c.sizeof(updated), c.byref(updated))
+
+    def set_property(self, property_id, value, *, add_flag=False):
+        previous = self.read_property(property_id)
         updated = U32(value | previous.value if add_flag else value)
         if updated.value != previous.value:
-            self.call("EdsSetPropertyData", self.camera, property_id, 0, c.sizeof(updated), c.byref(updated))
+            self.write_property(property_id, updated.value)
             self.original_properties.setdefault(property_id, previous)
+
+    def apply_settings(self, settings):
+        if not isinstance(settings, dict):
+            raise ValueError("Pengaturan kamera tidak valid.")
+        applied, rejected = [], []
+        for key, label, property_id, options in (
+            ("iso", "ISO", ISO_SPEED, ISO_VALUES),
+            ("shutter_speed", "Shutter speed", SHUTTER_SPEED, SHUTTER_VALUES),
+            ("aperture", "Aperture", APERTURE, APERTURE_VALUES),
+        ):
+            value = settings.get(key)
+            if value is None or (value == "auto" and key != "iso"):
+                continue
+            if type(value) not in (str, int) or value not in options:
+                rejected.append(label)
+                continue
+            try:
+                self.write_property(property_id, options[value])
+                applied.append(label)
+            except SdkError:
+                rejected.append(label)
+
+        wb_mode = settings.get("white_balance_mode")
+        if wb_mode is not None:
+            try:
+                if wb_mode == "auto":
+                    self.write_property(WHITE_BALANCE, 0)
+                elif wb_mode == "manual":
+                    kelvin = settings.get("white_balance_kelvin")
+                    if type(kelvin) is not int or not 2800 <= kelvin <= 10000 or kelvin % 100:
+                        raise ValueError("Suhu warna di luar rentang Canon.")
+                    previous_mode = self.read_property(WHITE_BALANCE)
+                    self.write_property(WHITE_BALANCE, 9)
+                    try:
+                        self.write_property(COLOR_TEMPERATURE, kelvin)
+                    except SdkError:
+                        self.write_property(WHITE_BALANCE, previous_mode.value)
+                        raise
+                else:
+                    raise ValueError("Mode white balance tidak valid.")
+                applied.append("White balance")
+            except (SdkError, ValueError):
+                rejected.append("White balance")
+
+        message = "Diterapkan: " + ", ".join(applied) + "." if applied else ""
+        if rejected:
+            message += (" " if message else "") + "Ditolak kamera: " + ", ".join(rejected) + "."
+        return {"applied": applied, "rejected": rejected, "message": message or "Pilih pengaturan kamera."}
 
     def read_stream(self, stream):
         length, data = U64(), REF()
@@ -274,13 +341,15 @@ def serve(session, source, output):
                 if command == "status":
                     session.call("EdsGetEvent")
                     response.update(connected=True, camera={"model": session.model},
-                                    capabilities={"preview": True, "capture": True, "settings": False})
+                                    capabilities={"preview": True, "capture": True, "settings": True})
                 elif command == "preview":
                     response["image_base64"] = base64.b64encode(session.preview()).decode("ascii")
                 elif command == "capture":
                     path = request["output_path"]
                     session.capture(path)
                     response["output_path"] = path
+                elif command == "settings":
+                    response.update(session.apply_settings(request.get("settings")))
                 else:
                     raise ValueError(f"Perintah Canon tidak didukung: {command}")
             except Exception as error:

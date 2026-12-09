@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { googleLogout } from "@react-oauth/google";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { isDriveAuthReady, runDriveLogin } from "./driveAuth.js";
+import { getAdminFirstName, isDriveAuthReady, runDriveLogin } from "./driveAuth.js";
+import CameraSettingsControls from "./CameraSettingsControls.jsx";
+import { getStripPhotoPlacement } from "./stripPhotoPlacement.js";
 import { requestBackendJson } from "./backendRequest.js";
 import PhotoboothEditorAdmin from "./PhotoboothEditorAdmin.jsx";
 import { DEFAULT_EDITOR_CATALOG, visibleEditorItems, resolveEditorTextItem } from "./photoboothEditor.js";
@@ -26,8 +28,16 @@ import BoothAppearanceSettings from './BoothAppearanceSettings.jsx';
 import { useBoothAppearance } from './useBoothAppearance.js';
 import { boothAppearanceStyle } from './boothAppearance.js';
 import './PhotoboothDelivery.css';
+import {
+  buildBackendCameraSettingsPayload,
+  buildMediaTrackConstraints,
+  loadStoredCameraSettings,
+  saveStoredCameraSettings,
+} from "./cameraSettings.js";
 
 const API_URL = "http://127.0.0.1:8000";
+const DRIVE_SIGNED_OUT_KEY = "event-booth-drive-signed-out";
+const BEAUTY_GLOW_FILTER = "brightness(1.09) contrast(0.93) saturate(1.05) sepia(0.05)";
 
 const getCameraCaptureReadiness = (provider, cameraActive, previewReady) => {
   if (provider?.capabilities?.capture && provider.capabilities.preview === false) {
@@ -662,6 +672,7 @@ const DEFAULT_PHOTOBOOTH_ADMIN_SETTINGS = {
   stripSettings: {},
   editEnabled: true,
   tapAutofocus: false,
+  beautyGlowEnabled: false,
   autoPrintEnabled: true,
   outputCompressionEnabled: false,
   outputCompressionQuality: 70,
@@ -905,6 +916,7 @@ const loadPhotoboothAdminSettings = () => {
       stripSettings: parsed.stripSettings && typeof parsed.stripSettings === "object" ? parsed.stripSettings : {},
       editEnabled: parsed.editEnabled !== false,
       tapAutofocus: parsed.tapAutofocus === true,
+      beautyGlowEnabled: parsed.beautyGlowEnabled === true,
       autoPrintEnabled: parsed.autoPrintEnabled !== false,
       outputCompressionEnabled: parsed.outputCompressionEnabled === true,
       outputCompressionQuality: normalizeCompressionQuality(
@@ -1165,7 +1177,7 @@ const hasMovedCarouselRef = useRef(false);
   const [templatePhotoAdjustments, setTemplatePhotoAdjustments] = useState(
     DEFAULT_TEMPLATE_SLOTS.map(() => ({ ...DEFAULT_SLOT_ADJUSTMENT }))
   );
-  const [photoboothImageFitRatios, setPhotoboothImageFitRatios] = useState({});
+  const [photoboothImageSizes, setPhotoboothImageSizes] = useState({});
   const [isUploadingTemplate, setIsUploadingTemplate] = useState(false);
   const [lastDetectedSlot, setLastDetectedSlot] = useState(null);
   const [cameraWidth, setCameraWidth] = useState(
@@ -1177,30 +1189,15 @@ const hasMovedCarouselRef = useRef(false);
   const [cameraFps, setCameraFps] = useState(
     () => Number(window.localStorage.getItem("photobooth_camera_fps")) || 30
   );
-  const [cameraBrightness, setCameraBrightness] = useState(() => {
-    const v = Number(window.localStorage.getItem("photobooth_cam_brightness"));
-    return isNaN(v) ? 0 : v;
-  });
-  const [cameraContrast, setCameraContrast] = useState(() => {
-    const v = Number(window.localStorage.getItem("photobooth_cam_contrast"));
-    return isNaN(v) ? 0 : v;
-  });
-  const [cameraSaturation, setCameraSaturation] = useState(() => {
-    const v = Number(window.localStorage.getItem("photobooth_cam_saturation"));
-    return isNaN(v) ? 0 : v;
-  });
-  const [cameraSharpness, setCameraSharpness] = useState(() => {
-    const v = Number(window.localStorage.getItem("photobooth_cam_sharpness"));
-    return isNaN(v) ? 0 : v;
-  });
-  const [cameraExposureComp, setCameraExposureComp] = useState(() => {
-    const v = Number(window.localStorage.getItem("photobooth_cam_exposure"));
-    return isNaN(v) ? 0 : v;
-  });
-  const [cameraWhiteBalance, setCameraWhiteBalance] = useState(() => {
-    const v = Number(window.localStorage.getItem("photobooth_cam_wb"));
-    return Number.isFinite(v) && v >= 2500 && v <= 10000 ? v : 5600;
-  });
+  const [cameraSettings, setCameraSettings] = useState(() =>
+    loadStoredCameraSettings(window.localStorage)
+  );
+  const cameraSettingsRef = useRef(cameraSettings);
+  cameraSettingsRef.current = cameraSettings;
+  const [cameraTrackCapabilities, setCameraTrackCapabilities] = useState(null);
+  const [cameraSettingsStatus, setCameraSettingsStatus] = useState("");
+  const [isApplyingCameraSettings, setIsApplyingCameraSettings] = useState(false);
+  const cameraSettingsInFlightRef = useRef(false);
   const [watermarkSettings, setWatermarkSettings] = useState(
     DEFAULT_WATERMARK_PROFILES
   );
@@ -1789,7 +1786,6 @@ const hasMovedCarouselRef = useRef(false);
   const editPreviewMaxHeight = viewportWidth <= 980
     ? Math.max(220, Math.min(viewportHeight * 0.54, viewportHeight - 250))
     : Math.max(280, Math.min(820, viewportHeight - 250));
-  const capturePhotoboothPreviewStyle = activeStripPreviewStyle;
   const editStripWidth = photoboothPreviewUsesUploadedTemplate
     ? activePhotoboothTemplate.width * (doubleStripEnabled ? 2 : 1)
     : doubleStripEnabled ? activePaperConfig.width : activeStripBaseWidth;
@@ -2257,6 +2253,82 @@ const hasMovedCarouselRef = useRef(false);
     return activeDevice?.label || activeTrack?.label || "Kamera aktif";
   };
 
+  const applyCameraSettingsToHardware = async (
+    nextSettings = cameraSettingsRef.current,
+    { silent = false, streamOverride = null } = {}
+  ) => {
+    const stream = streamOverride || cameraStreamRef.current;
+    const track = stream?.getVideoTracks?.()[0];
+    let trackCaps = cameraTrackCapabilities;
+    let trackApplied = false;
+    let supportedKeys = [];
+
+    if (track) {
+      try {
+        trackCaps = typeof track.getCapabilities === "function" ? track.getCapabilities() : null;
+        if (!streamOverride) {
+          setCameraTrackCapabilities(trackCaps);
+        }
+        const built = buildMediaTrackConstraints(nextSettings, trackCaps);
+        supportedKeys = built.supportedKeys;
+        if (built.constraints) {
+          await track.applyConstraints(built.constraints);
+          trackApplied = true;
+        }
+      } catch (error) {
+        console.warn("applyConstraints not supported:", error);
+      }
+    }
+
+    let backendMessage = "";
+    if (backendReady) {
+      try {
+        const response = await fetch(`${API_URL}/camera/settings`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(buildBackendCameraSettingsPayload(nextSettings)),
+        });
+        const data = await response.json().catch(() => null);
+        if (data?.settings && typeof data.settings === "object" && typeof data.settings.message === "string") {
+          backendMessage = data.settings.message;
+        } else if (!response.ok) {
+          backendMessage = data?.message || "Gagal menerapkan pengaturan kamera.";
+        } else if (cameraProvider === "webcam") {
+          backendMessage = "Pengaturan dikirim ke OpenCV. Dukungan tiap kontrol bergantung pada driver kamera.";
+        } else {
+          backendMessage = "Kamera belum mengonfirmasi penerapan pengaturan.";
+        }
+      } catch (error) {
+        console.warn("backend camera settings failed:", error);
+        backendMessage = "Gagal menghubungi backend kamera.";
+      }
+    }
+
+    if (!silent) {
+      if (trackApplied) {
+        setCameraSettingsStatus(`Permintaan dikirim ke WebView untuk ${supportedKeys.length} kontrol webcam.`);
+      } else if (cameraProvider === "webcam" && track) {
+        setCameraSettingsStatus("WebView tidak bisa menerapkan kontrol ini pada webcam yang aktif.");
+      } else if (backendMessage) {
+        setCameraSettingsStatus(backendMessage);
+      } else {
+        setCameraSettingsStatus("Kamera belum siap menerima pengaturan.");
+      }
+    }
+  };
+
+  const handleApplyCameraSettings = async (settings = cameraSettingsRef.current) => {
+    if (cameraSettingsInFlightRef.current || captureInFlightRef.current) return;
+    cameraSettingsInFlightRef.current = true;
+    setIsApplyingCameraSettings(true);
+    try {
+      await applyCameraSettingsToHardware(settings);
+    } finally {
+      cameraSettingsInFlightRef.current = false;
+      setIsApplyingCameraSettings(false);
+    }
+  };
+
   const startBrowserCamera = async () => {
     if (cameraProvider !== "webcam") {
       stopBrowserCamera();
@@ -2318,6 +2390,11 @@ const hasMovedCarouselRef = useRef(false);
       }
 
       cameraStreamRef.current = stream;
+
+      const videoTrack = stream.getVideoTracks()[0];
+      const trackCaps = typeof videoTrack?.getCapabilities === "function" ? videoTrack.getCapabilities() : null;
+      setCameraTrackCapabilities(trackCaps);
+      applyCameraSettingsToHardware(cameraSettingsRef.current, { silent: true, streamOverride: stream });
 
       setActiveCameraLabel(getCameraLabel(devices, stream));
       setCameraActive(true);
@@ -2674,12 +2751,9 @@ const hasMovedCarouselRef = useRef(false);
   useEffect(() => {
     window.localStorage.setItem("photobooth_camera_fps", String(cameraFps));
   }, [cameraFps]);
-  useEffect(() => { window.localStorage.setItem("photobooth_cam_brightness", String(cameraBrightness)); }, [cameraBrightness]);
-  useEffect(() => { window.localStorage.setItem("photobooth_cam_contrast", String(cameraContrast)); }, [cameraContrast]);
-  useEffect(() => { window.localStorage.setItem("photobooth_cam_saturation", String(cameraSaturation)); }, [cameraSaturation]);
-  useEffect(() => { window.localStorage.setItem("photobooth_cam_sharpness", String(cameraSharpness)); }, [cameraSharpness]);
-  useEffect(() => { window.localStorage.setItem("photobooth_cam_exposure", String(cameraExposureComp)); }, [cameraExposureComp]);
-  useEffect(() => { window.localStorage.setItem("photobooth_cam_wb", String(cameraWhiteBalance)); }, [cameraWhiteBalance]);
+  useEffect(() => {
+    saveStoredCameraSettings(window.localStorage, cameraSettings);
+  }, [cameraSettings]);
 
   useEffect(() => {
     (async () => {
@@ -2748,8 +2822,12 @@ const hasMovedCarouselRef = useRef(false);
   useEffect(() => {
     const isOtoMode = (photoboothAdminSettings.mode || "oto") === "oto";
     const captureStepNum = isOtoMode ? 3 : 2;
+    const inAdminCameraLiveView = activeView === "admin" && adminTab === "camera";
+    const wantsBrowserCamera =
+      (activeView === "photobooth" && photoboothStep <= captureStepNum) ||
+      inAdminCameraLiveView;
 
-    if (activeView === "photobooth" && photoboothStep <= captureStepNum) {
+    if (wantsBrowserCamera) {
       const activeDeviceId =
         cameraStreamRef.current?.getVideoTracks()[0]?.getSettings().deviceId;
 
@@ -2764,16 +2842,19 @@ const hasMovedCarouselRef = useRef(false);
     }
 
     stopBrowserCamera();
+    setCameraTrackCapabilities(null);
     window.clearTimeout(retryTimer.current);
 
     return undefined;
-  }, [activeView, photoboothStep, selectedCameraId, photoboothAdminSettings.mode, cameraProvider]);
+  }, [activeView, adminTab, photoboothStep, selectedCameraId, photoboothAdminSettings.mode, cameraProvider]);
 
   useEffect(() => {
     const isOtoMode = (photoboothAdminSettings.mode || "oto") === "oto";
     const captureStepNum = isOtoMode ? 3 : 2;
+    const inAdminCameraLiveView = activeView === "admin" && adminTab === "camera";
+    const inBoothCaptureStep = activeView === "photobooth" && photoboothStep === captureStepNum;
 
-    if (activeView !== "photobooth" || photoboothStep !== captureStepNum || !backendReady || captureOnly) {
+    if ((!inBoothCaptureStep && !inAdminCameraLiveView) || !backendReady || captureOnly) {
       if (backendReady) {
         fetch(`${API_URL}/camera/stop`, {
           method: "POST",
@@ -2794,7 +2875,17 @@ const hasMovedCarouselRef = useRef(false);
         method: "POST",
       });
     };
-  }, [activeView, backendReady, photoboothStep, photoboothAdminSettings.mode, cameraProvider, captureOnly]);
+  }, [activeView, adminTab, backendReady, photoboothStep, photoboothAdminSettings.mode, cameraProvider, captureOnly]);
+
+  useEffect(() => {
+    if (activeView !== "admin" || adminTab !== "camera" || cameraProvider !== "webcam") {
+      return undefined;
+    }
+    const timer = window.setTimeout(() => {
+      applyCameraSettingsToHardware(cameraSettings, { silent: true });
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [activeView, adminTab, cameraSettings, cameraProvider, backendReady]);
 
   useEffect(() => {
     if (!backendReady) return;
@@ -3216,7 +3307,7 @@ const hasMovedCarouselRef = useRef(false);
 
   const handleCapture = async ({ automatic = false } = {}) => {
     if (!pageVisible || document.hidden || sessionTimeExpired) return false;
-    if (isCapturing || captureInFlightRef.current || !backendReady) {
+    if (isCapturing || captureInFlightRef.current || cameraSettingsInFlightRef.current || !backendReady) {
       setStatus("Kamera belum siap");
       return false;
     }
@@ -4794,9 +4885,13 @@ const hasMovedCarouselRef = useRef(false);
   const photoboothSlotCaptures = captures
     .slice(0, photoboothCaptureCount)
     .reverse();
-  const getPhotoboothEffect = (effectId) =>
-    STUDIO_PHOTOBOOTH_EFFECTS.find((effect) => effect.id === effectId) ||
-    STUDIO_PHOTOBOOTH_EFFECTS[0];
+  const beautyGlowEnabled = photoboothAdminSettings.beautyGlowEnabled;
+  const captureGlowStyle = beautyGlowEnabled ? { filter: BEAUTY_GLOW_FILTER } : undefined;
+  const getPhotoboothEffect = (effectId) => {
+    const effect = STUDIO_PHOTOBOOTH_EFFECTS.find((item) => item.id === effectId) ||
+      STUDIO_PHOTOBOOTH_EFFECTS[0];
+    return beautyGlowEnabled ? { ...effect, filter: `${BEAUTY_GLOW_FILTER} ${effect.filter}` } : effect;
+  };
   const selectedEditCapture =
     photoboothSlotCaptures[selectedEditPhotoIndex] || null;
   const draftEffect = getPhotoboothEffect(draftPhotoEffect);
@@ -4813,6 +4908,7 @@ const hasMovedCarouselRef = useRef(false);
     slotPhotoMap: slotPhotoMap.slice(0, photoboothPhotoCount),
     adjustments: templatePhotoAdjustments.slice(0, photoboothPhotoCount),
     effects: photoEffectMap,
+    beautyGlowEnabled,
     stickers: stripDecorations,
     texts: stripTexts,
     doodles: stripDoodles,
@@ -5033,47 +5129,31 @@ const hasMovedCarouselRef = useRef(false);
     );
   };
 
-  const getPhotoboothImageFitKey = (slotIndex, photoIndex) =>
-    `${activePhotoboothTemplate?.id || activePaperSize}:${doubleStripEnabled ? "double" : "single"}:${slotIndex}:${photoIndex}`;
-
-  const measurePhotoboothImageFit = (event, slotIndex, photoIndex) => {
-    const image = event.currentTarget;
-    const slotRect = image.parentElement?.getBoundingClientRect();
-    const imageWidth = image.naturalWidth;
-    const imageHeight = image.naturalHeight;
-
-    if (!slotRect?.width || !slotRect?.height || !imageWidth || !imageHeight) {
-      return;
-    }
-
-    const regularFitScale = Math.min(
-      slotRect.width / imageWidth,
-      slotRect.height / imageHeight
-    );
-    const rotatedFitScale = Math.min(
-      slotRect.width / imageHeight,
-      slotRect.height / imageWidth
-    );
-    const key = getPhotoboothImageFitKey(slotIndex, photoIndex);
-    const fitRatio = rotatedFitScale / regularFitScale;
-
-    setPhotoboothImageFitRatios((current) => {
-      if (Math.abs((current[key] || 1) - fitRatio) < 0.001) {
-        return current;
-      }
-      return { ...current, [key]: fitRatio };
+  const measurePhotoboothImageSize = (event, photoIndex) => {
+    const { naturalWidth: width, naturalHeight: height, src } = event.currentTarget;
+    if (!width || !height) return;
+    setPhotoboothImageSizes((current) => {
+      if (current[photoIndex]?.src === src) return current;
+      return { ...current, [photoIndex]: { width, height, src } };
     });
   };
 
-  const getPhotoboothPreviewScale = (slotIndex, photoIndex, adjustment) => {
-    const isQuarterTurn = Math.abs((adjustment.rotation || 0) % 180) === 90;
-    const rotationFitRatio = isQuarterTurn
-      ? photoboothImageFitRatios[
-          getPhotoboothImageFitKey(slotIndex, photoIndex)
-        ] || 1
-      : 1;
-
-    return (adjustment.scale / 100) * rotationFitRatio;
+  const getPhotoboothPreviewPhotoStyle = (slot, photoIndex, adjustment, filter) => {
+    const image = photoboothImageSizes[photoIndex];
+    const slotWidth = slot.width * studioPreviewStripWidth;
+    const slotHeight = slot.height * studioPreviewStripHeight;
+    if (!image) {
+      return { width: "100%", height: "100%", objectFit: "cover", left: 0, top: 0, filter };
+    }
+    const placement = getStripPhotoPlacement(slotWidth, slotHeight, image.width, image.height, adjustment);
+    return {
+      width: `${100 * placement.width / slotWidth}%`,
+      height: `${100 * placement.height / slotHeight}%`,
+      left: `${50 + 100 * placement.x / slotWidth}%`,
+      top: `${50 + 100 * placement.y / slotHeight}%`,
+      transform: `translate(-50%, -50%) rotate(${placement.rotation}deg)`,
+      filter,
+    };
   };
 
   const updateTemplateSlotAdjustmentByIndex = (slotIndex, partialAdjustment) => {
@@ -5150,7 +5230,7 @@ const hasMovedCarouselRef = useRef(false);
   const handleStudioPhotoScaleChange = (value) => {
     const scale = Number(value);
     if (!Number.isFinite(scale) || !photoboothSlotCaptures[slotPhotoMap[selectedTemplateSlot]]) return;
-    updateTemplateSlotAdjustment({ scale: clampNumber(scale, 50, 240) });
+    updateTemplateSlotAdjustment({ scale: clampNumber(scale, 100, 240) });
   };
 
   const applyPhotoToStripSlot = (slotIndex, photoIndex) => {
@@ -5320,7 +5400,7 @@ const hasMovedCarouselRef = useRef(false);
     const delta = event.deltaY > 0 ? -5 : 5;
 
     updateTemplateSlotAdjustmentByIndex(slotIndex, {
-      scale: clampNumber(currentAdjustment.scale + delta, 50, 240),
+      scale: clampNumber(currentAdjustment.scale + delta, 100, 240),
     });
   };
 
@@ -5601,19 +5681,15 @@ const hasMovedCarouselRef = useRef(false);
           STRIP_MAX_RENDER_SCALE,
           largestSourceSide / (baseWidth * slotWidthRatio)
         );
-    const stripWidth = Math.ceil(
-      (renderDoubleStrip ? baseWidth * 2 : baseWidth) *
-        stripScale
-    );
+    const sideWidth = Math.ceil(baseWidth * stripScale);
+    const stripWidth = renderDoubleStrip ? sideWidth * 2 : sideWidth;
     const stripHeight = Math.ceil(baseHeight * stripScale);
     const canvas = document.createElement("canvas");
     canvas.width = stripWidth;
     canvas.height = stripHeight;
     const context = canvas.getContext("2d");
     const drawCanvas = renderDoubleStrip ? document.createElement("canvas") : canvas;
-    drawCanvas.width = renderDoubleStrip
-      ? Math.ceil(baseWidth * stripScale)
-      : canvas.width;
+    drawCanvas.width = sideWidth;
     drawCanvas.height = canvas.height;
     const drawContext = drawCanvas.getContext("2d");
 
@@ -5644,16 +5720,7 @@ const hasMovedCarouselRef = useRef(false);
         const height = (slot.height / 100) * drawCanvas.height;
         const imageWidth = image.naturalWidth || image.width;
         const imageHeight = image.naturalHeight || image.height;
-        const rotation = adjustment.rotation || 0;
-        const isQuarterTurn = Math.abs(rotation % 180) === 90;
-        const fitScale = Math.min(
-          width / (isQuarterTurn ? imageHeight : imageWidth),
-          height / (isQuarterTurn ? imageWidth : imageHeight)
-        );
-        const drawWidth = imageWidth * fitScale * (adjustment.scale / 100);
-        const drawHeight = imageHeight * fitScale * (adjustment.scale / 100);
-        const offsetX = (adjustment.x / 100) * width;
-        const offsetY = (adjustment.y / 100) * height;
+        const placement = getStripPhotoPlacement(width, height, imageWidth, imageHeight, adjustment);
         const slotStyleScale = drawCanvas.width / 400;
         const slotRadius = 5 * slotStyleScale;
 
@@ -5689,16 +5756,12 @@ const hasMovedCarouselRef = useRef(false);
         drawContext.imageSmoothingEnabled = true;
         drawContext.imageSmoothingQuality = "high";
         drawContext.translate(
-          x + width / 2 + offsetX,
-          y + height / 2 + offsetY
+          x + width / 2 + placement.x,
+          y + height / 2 + placement.y
         );
-        drawContext.rotate((rotation * Math.PI) / 180);
+        drawContext.rotate((placement.rotation * Math.PI) / 180);
         drawContext.drawImage(
-          image,
-          -drawWidth / 2,
-          -drawHeight / 2,
-          drawWidth,
-          drawHeight
+          image, -placement.width / 2, -placement.height / 2, placement.width, placement.height
         );
         drawContext.restore();
 
@@ -6500,7 +6563,7 @@ const hasMovedCarouselRef = useRef(false);
       });
       if (driveAuthAttemptRef.current !== controller || controller.signal.aborted) return;
       setDriveAuthStatus(connection.drive);
-      if (connection.user) setAdminUser(connection.user);
+      setAdminUser(connection.user || { name: "Operator" });
       setStatus("Google Drive berhasil terhubung!");
       driveAuthStatusTimerRef.current = window.setTimeout(() => setStatus(""), 3000);
     } catch (error) {
@@ -6520,12 +6583,12 @@ const hasMovedCarouselRef = useRef(false);
     driveAuthAttemptRef.current = null;
     window.clearTimeout(driveAuthStatusTimerRef.current);
     setIsConnectingDrive(false);
-    setIsVerifyingGoogleToken(false);
+    window.localStorage.setItem(DRIVE_SIGNED_OUT_KEY, "true");
+    setIsVerifyingGoogleToken(true);
     setDriveAuthStatus(null);
     setDriveAuthError("");
     setStatus("Keluar dari sesi...");
 
-    // Reset UI state immediately so logout is instant and guaranteed
     setAdminUser(null);
     setStartupComplete(false);
     setStartupError("");
@@ -6541,13 +6604,11 @@ const hasMovedCarouselRef = useRef(false);
     }
 
     try {
-      if (backendReady) {
-        await fetch(`${API_URL}/auth/drive/logout`, {
-          method: "POST",
-        });
-      }
+      await requestBackendJson(`${API_URL}/auth/drive/logout`, { method: "POST" });
     } catch (error) {
-      console.warn("Backend logout failed:", error);
+      setAdminAuthError(error.message || "Gagal menghapus sesi Google Drive.");
+    } finally {
+      setIsVerifyingGoogleToken(false);
     }
   };
 
@@ -6571,11 +6632,9 @@ const hasMovedCarouselRef = useRef(false);
         onValidating: () => setStatus("Token terdeteksi! Memvalidasi..."),
       });
       if (driveAuthAttemptRef.current !== controller || controller.signal.aborted) return;
+      window.localStorage.removeItem(DRIVE_SIGNED_OUT_KEY);
       setDriveAuthStatus(connection.drive);
-      setAdminUser(connection.user || {
-        email: "drive-token@event-booth.local",
-        name: "Drive Token",
-      });
+      setAdminUser(connection.user || { name: "Operator" });
       setStatus("Login Berhasil!");
       driveAuthStatusTimerRef.current = window.setTimeout(() => setStatus(""), 3000);
     } catch (error) {
@@ -6589,6 +6648,35 @@ const hasMovedCarouselRef = useRef(false);
       }
     }
   };
+
+  useEffect(() => {
+    if (window.localStorage.getItem(DRIVE_SIGNED_OUT_KEY) === "true") return undefined;
+
+    const controller = new AbortController();
+    driveAuthAttemptRef.current = controller;
+    setIsVerifyingGoogleToken(true);
+    runDriveLogin({
+      apiUrl: API_URL,
+      signal: controller.signal,
+      restoreOnly: true,
+      startBackend: isTauri() ? () => invoke("start_backend") : undefined,
+    }).then((connection) => {
+      if (driveAuthAttemptRef.current !== controller || controller.signal.aborted || !connection) return;
+      setDriveAuthStatus(connection.drive);
+      setAdminUser(connection.user || { name: "Operator" });
+    }).catch((error) => {
+      if (!controller.signal.aborted) {
+        setAdminAuthError(error.message || "Gagal memeriksa sesi Google Drive.");
+      }
+    }).finally(() => {
+      if (driveAuthAttemptRef.current === controller) {
+        driveAuthAttemptRef.current = null;
+        setIsVerifyingGoogleToken(false);
+      }
+    });
+
+    return () => controller.abort();
+  }, []);
 
   useEffect(() => {
     if (
@@ -7074,17 +7162,11 @@ const hasMovedCarouselRef = useRef(false);
             <p>
               Silakan autentikasi untuk mengakses sistem manajemen Event Booth Studio.
             </p>
-            <div className={backendReady ? "auth-note" : "auth-error"}>
-              <span className="status-dot" aria-hidden="true" />
-              {backendReady
-                ? "Koneksi HTTPS Terenkripsi Siap"
-                : "Menghubungkan ke Secure Gateway..."}
-            </div>
             {adminAuthError && <div className="auth-error">{adminAuthError}</div>}
             {isVerifyingGoogleToken && (
-              <div className="auth-note">
+              <div className="auth-note" role="status">
                 <span className="status-dot status-dot-spin" aria-hidden="true" />
-                Memverifikasi identitas melalui Secure Token...
+                Memeriksa sesi Google Drive…
               </div>
             )}
             <button
@@ -7093,7 +7175,7 @@ const hasMovedCarouselRef = useRef(false);
               onClick={handleDriveAdminLogin}
               disabled={isVerifyingGoogleToken}
             >
-              {isVerifyingGoogleToken ? "Verifikasi Keamanan..." : "Secure Login"}
+              {isVerifyingGoogleToken ? "Memeriksa sesi Google..." : "Masuk dengan Google"}
             </button>
           </section>
         </main>
@@ -7197,7 +7279,22 @@ const hasMovedCarouselRef = useRef(false);
     return `${croppedWidth} x ${croppedHeight} px`;
   };
 
+
+  const renderCameraSettings = () => (
+    <CameraSettingsControls
+      settings={cameraSettings}
+      onChange={setCameraSettings}
+      onApply={handleApplyCameraSettings}
+      provider={cameraProvider}
+      providerStatus={selectedCameraProvider}
+      status={cameraSettingsStatus}
+      applying={isApplyingCameraSettings}
+      capturing={isCapturing}
+    />
+  );
+
   const themedBooth = activeView === "photobooth" && boothAppearance.appearance.theme !== "default";
+  const fullscreenLabel = boothFullscreen.fullscreen ? "Keluar dari fullscreen" : "Masuk fullscreen";
   return (
     <div className={`app${activeView === "photobooth" ? " booth-active" : ""}${boothFullscreen.fullscreen && activeView === "photobooth" ? " booth-fullscreen" : ""}${themedBooth ? " booth-themed" : ""}`}
       data-app-orientation={boothAppearance.appearance.display_orientation}
@@ -7341,6 +7438,21 @@ const hasMovedCarouselRef = useRef(false);
              Admin
            </button>
         </div>
+        {activeView === "photobooth" && (
+          <button
+            type="button"
+            className="booth-fullscreen-toggle"
+            aria-label={fullscreenLabel}
+            title={fullscreenLabel}
+            onClick={() => boothFullscreen.change(!boothFullscreen.fullscreen)}
+          >
+            <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d={boothFullscreen.fullscreen
+                ? "M9 3v6H3m12-6v6h6M3 15h6v6m12-6h-6v6"
+                : "M9 3H3v6m12-6h6v6M3 15v6h6m12 0h6v-6"} />
+            </svg>
+          </button>
+        )}
       </header>
 
       {activeView === 'photobooth' && (boothFullscreen.error || boothTimer.clock?.stageRemaining != null ||
@@ -7646,13 +7758,7 @@ const hasMovedCarouselRef = useRef(false);
                             .filter(Boolean)
                             .join(" ")
                         }
-                        style={
-                          doubleStripEnabled
-                            ? {
-                                aspectRatio: `${activePaperConfig.width} / ${activePaperConfig.height}`,
-                              }
-                            : activeStripPreviewStyle
-                        }
+                        style={{ aspectRatio: editStripAspectRatio }}
                       >
                         {(doubleStripEnabled ? [0, 1] : [0]).map(
                           (sideIndex) => (
@@ -7691,18 +7797,8 @@ const hasMovedCarouselRef = useRef(false);
                                       <img
                                         src={`${capture.image_url}?v=${streamVersion}`}
                                         alt=""
-                                        onLoad={(event) =>
-                                          measurePhotoboothImageFit(event, index, photoIndex)
-                                        }
-                                        style={{
-                                          width: "100%",
-                                          height: "100%",
-                                          objectFit: "contain",
-                                          filter: savedEffect.filter,
-                                          left: `calc(50% + ${adjustment.x}%)`,
-                                          top: `calc(50% + ${adjustment.y}%)`,
-                                          transform: `translate(-50%, -50%) rotate(${adjustment.rotation || 0}deg) scale(${getPhotoboothPreviewScale(index, photoIndex, adjustment)})`,
-                                        }}
+                                        onLoad={(event) => measurePhotoboothImageSize(event, photoIndex)}
+                                        style={getPhotoboothPreviewPhotoStyle(slot, photoIndex, adjustment, savedEffect.filter)}
                                       />
                                     ) : (
                                       <span>{photoIndex !== null ? photoIndex + 1 : index + 1}</span>
@@ -7730,6 +7826,7 @@ const hasMovedCarouselRef = useRef(false);
                       <video
                         ref={attachCameraVideoElement}
                         className={`capture-live-camera ${cameraPreviewSource === "backend" ? "camera-preview-hidden" : ""}`}
+                        style={captureGlowStyle}
                         autoPlay
                         playsInline
                         muted
@@ -7741,6 +7838,7 @@ const hasMovedCarouselRef = useRef(false);
                       {backendReady && !captureOnly && cameraPreviewSource !== "browser" && (
                         <img
                           className="capture-live-camera"
+                          style={captureGlowStyle}
                           src={`${API_URL}/camera-stream?v=${streamVersion}`}
                           alt=""
                           aria-hidden={showResult}
@@ -7768,6 +7866,7 @@ const hasMovedCarouselRef = useRef(false);
                       {showResult && latestCapture && (
                         <img
                           className="capture-result-photo"
+                          style={captureGlowStyle}
                           src={`${latestCapture.image_url}?v=${streamVersion}`}
                           alt={latestCapture.filename}
                         />
@@ -7790,58 +7889,66 @@ const hasMovedCarouselRef = useRef(false);
                   </div>
                 </div>
 
-                {showResult && <div className="capture-review-actions" role="group" aria-label="Periksa hasil foto">
-                  <span>Foto {captures.length} · lanjut dalam {Math.ceil(captureReviewRemaining / 1000)} detik</span>
-                  <button type="button" className="upload-button compact" disabled={isCapturing} onClick={acceptCaptureReview}>Pakai Foto</button>
-                  {captureReviewSettings.allowRetake && <button type="button" className="secondary-button compact"
-                    disabled={isCapturing || captureReviewAttempts >= captureReviewSettings.maxRetakes} onClick={retakeCaptureReview}>
-                    Ulang Foto ({Math.max(0, captureReviewSettings.maxRetakes - captureReviewAttempts)} tersisa)</button>}
-                </div>}
-                <div className="step-footer">
-                  <div>
-                    <strong>{captures.length}</strong>
-                    <span>{Math.max(0, photoboothCaptureCount - captures.length)} foto lagi</span>
-                  </div>
-                  <div className="footer-actions">
-                    <button
-                      type="button"
-                      className="secondary-button compact"
-                      onClick={() => setPhotoboothStep(isOtoMode ? 2 : 1)}
-                    >
-                      Kembali
-                    </button>
-                    {!isOtoMode && photoboothAdminSettings.mode === "admin" && !showResult && (retakeTarget || captures.length < photoboothCaptureCount) && (
+                <div className="capture-session-actions">
+                  {!isOtoMode && photoboothAdminSettings.mode === "admin" && (
+                    <details className="capture-camera-settings">
+                      <summary>Pengaturan Kamera</summary>
+                      {renderCameraSettings()}
+                    </details>
+                  )}
+                  {showResult && <div className="capture-review-actions" role="group" aria-label="Periksa hasil foto">
+                    <span>Foto {captures.length} · lanjut dalam {Math.ceil(captureReviewRemaining / 1000)} detik</span>
+                    <button type="button" className="upload-button compact" disabled={isCapturing} onClick={acceptCaptureReview}>Pakai Foto</button>
+                    {captureReviewSettings.allowRetake && <button type="button" className="secondary-button compact"
+                      disabled={isCapturing || captureReviewAttempts >= captureReviewSettings.maxRetakes} onClick={retakeCaptureReview}>
+                      Ulang Foto ({Math.max(0, captureReviewSettings.maxRetakes - captureReviewAttempts)} tersisa)</button>}
+                  </div>}
+                  <div className="step-footer">
+                    <div>
+                      <strong>{captures.length}</strong>
+                      <span>{Math.max(0, photoboothCaptureCount - captures.length)} foto lagi</span>
+                    </div>
+                    <div className="footer-actions">
+                      <button
+                        type="button"
+                        className="secondary-button compact"
+                        onClick={() => setPhotoboothStep(isOtoMode ? 2 : 1)}
+                      >
+                        Kembali
+                      </button>
+                      {!isOtoMode && photoboothAdminSettings.mode === "admin" && !showResult && (retakeTarget || captures.length < photoboothCaptureCount) && (
+                        <button
+                          type="button"
+                          className="upload-button compact"
+                          onClick={() => handleCapture({ automatic: false })}
+                          disabled={isCapturing || isApplyingCameraSettings || !manualCaptureReady}
+                          style={{ background: "#4fb286", color: "#08110c", fontWeight: "800" }}
+                        >
+                          {isCapturing ? "Mengambil Foto..." : "📸 Ambil Foto"}
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="upload-button compact"
-                        onClick={() => handleCapture({ automatic: false })}
-                        disabled={isCapturing || !manualCaptureReady}
-                        style={{ background: "#4fb286", color: "#08110c", fontWeight: "800" }}
+                        onClick={() => {
+                          setPhotoboothEditMode("strip");
+                          setPhotoboothStep(
+                            isOtoMode
+                              ? photoboothAdminSettings.editEnabled
+                                ? 4
+                                : 5
+                              : photoboothAdminSettings.editEnabled
+                                ? 3
+                                : 4
+                          );
+                        }}
+                        disabled={showResult || Boolean(retakeTarget) || isCapturing || captures.length < photoboothCaptureCount}
                       >
-                        {isCapturing ? "Mengambil Foto..." : "📸 Ambil Foto"}
+                        {isOtoMode && !photoboothAdminSettings.editEnabled
+                          ? "Lanjut Hasil ➔"
+                          : "Lanjut Edit ➔"}
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      className="upload-button compact"
-                      onClick={() => {
-                        setPhotoboothEditMode("strip");
-                        setPhotoboothStep(
-                          isOtoMode
-                            ? photoboothAdminSettings.editEnabled
-                              ? 4
-                              : 5
-                            : photoboothAdminSettings.editEnabled
-                              ? 3
-                              : 4
-                        );
-                      }}
-                      disabled={showResult || Boolean(retakeTarget) || isCapturing || captures.length < photoboothCaptureCount}
-                    >
-                      {isOtoMode && !photoboothAdminSettings.editEnabled
-                        ? "Lanjut Hasil ➔"
-                        : "Lanjut Edit ➔"}
-                    </button>
+                    </div>
                   </div>
                 </div>
               </section>
@@ -7944,18 +8051,8 @@ const hasMovedCarouselRef = useRef(false);
                                           <img
                                             src={`${capture.image_url}?v=${streamVersion}`}
                                             alt={capture.filename}
-                                            onLoad={(event) =>
-                                              measurePhotoboothImageFit(event, index, photoIndex)
-                                            }
-                                            style={{
-                                              width: "100%",
-                                              height: "100%",
-                                              objectFit: "contain",
-                                              filter: savedEffect.filter,
-                                              left: `calc(50% + ${adjustment.x}%)`,
-                                              top: `calc(50% + ${adjustment.y}%)`,
-                                              transform: `translate(-50%, -50%) rotate(${adjustment.rotation || 0}deg) scale(${getPhotoboothPreviewScale(index, photoIndex, adjustment)})`,
-                                            }}
+                                            onLoad={(event) => measurePhotoboothImageSize(event, photoIndex)}
+                                            style={getPhotoboothPreviewPhotoStyle(slot, photoIndex, adjustment, savedEffect.filter)}
                                             draggable={false}
                                           />
                                         ) : (
@@ -8028,18 +8125,8 @@ const hasMovedCarouselRef = useRef(false);
                                       <img
                                         src={`${capture.image_url}?v=${streamVersion}`}
                                         alt={capture.filename}
-                                        onLoad={(event) =>
-                                          measurePhotoboothImageFit(event, index, photoIndex)
-                                        }
-                                        style={{
-                                          width: "100%",
-                                          height: "100%",
-                                          objectFit: "contain",
-                                          filter: savedEffect.filter,
-                                          left: `calc(50% + ${adjustment.x}%)`,
-                                          top: `calc(50% + ${adjustment.y}%)`,
-                                          transform: `translate(-50%, -50%) rotate(${adjustment.rotation || 0}deg) scale(${getPhotoboothPreviewScale(index, photoIndex, adjustment)})`,
-                                        }}
+                                        onLoad={(event) => measurePhotoboothImageSize(event, photoIndex)}
+                                        style={getPhotoboothPreviewPhotoStyle(slot, photoIndex, adjustment, savedEffect.filter)}
                                         draggable={false}
                                       />
                                     ) : (
@@ -8110,7 +8197,7 @@ const hasMovedCarouselRef = useRef(false);
                               <span>Ukuran foto</span>
                               <output htmlFor="studio-photo-scale" aria-live="polite">{selectedSlotAdjustment.scale}%</output>
                             </label>
-                            <input id="studio-photo-scale" type="range" min="50" max="240" step="1"
+                            <input id="studio-photo-scale" type="range" min="100" max="240" step="1"
                               value={selectedSlotAdjustment.scale}
                               disabled={!photoboothSlotCaptures[slotPhotoMap[selectedTemplateSlot]]}
                               onChange={(event) => handleStudioPhotoScaleChange(event.target.value)} />
@@ -8157,7 +8244,7 @@ const hasMovedCarouselRef = useRef(false);
                                 <span
                                   className="filter-sample"
                                   style={{
-                                    filter: effect.filter,
+                                    filter: getPhotoboothEffect(effect.id).filter,
                                     backgroundImage: targetCapture
                                       ? `url(${targetCapture.image_url}?v=${streamVersion})`
                                       : undefined,
@@ -8322,8 +8409,8 @@ const hasMovedCarouselRef = useRef(false);
                         <div className="studio-slot-controls">
                           <span>Foto {selectedTemplateSlot + 1} · Ukuran {selectedSlotAdjustment.scale}%</span>
                           <div className="studio-slot-action-row">
-                            <button type="button" className="secondary-button compact" onClick={() => updateTemplateSlotAdjustment({ scale: clampNumber(selectedSlotAdjustment.scale - 12, 50, 240) })} disabled={!photoboothSlotCaptures[slotPhotoMap[selectedTemplateSlot]]}>Perkecil</button>
-                            <button type="button" className="secondary-button compact" onClick={() => updateTemplateSlotAdjustment({ scale: clampNumber(selectedSlotAdjustment.scale + 12, 50, 240) })} disabled={!photoboothSlotCaptures[slotPhotoMap[selectedTemplateSlot]]}>Perbesar</button>
+                            <button type="button" className="secondary-button compact" onClick={() => updateTemplateSlotAdjustment({ scale: clampNumber(selectedSlotAdjustment.scale - 12, 100, 240) })} disabled={!photoboothSlotCaptures[slotPhotoMap[selectedTemplateSlot]]}>Perkecil</button>
+                            <button type="button" className="secondary-button compact" onClick={() => updateTemplateSlotAdjustment({ scale: clampNumber(selectedSlotAdjustment.scale + 12, 100, 240) })} disabled={!photoboothSlotCaptures[slotPhotoMap[selectedTemplateSlot]]}>Perbesar</button>
                             <button type="button" className="secondary-button compact" onClick={() => updateTemplateSlotAdjustment({ rotation: ((selectedSlotAdjustment.rotation || 0) + 90) % 360 })} disabled={!photoboothSlotCaptures[slotPhotoMap[selectedTemplateSlot]]}>Putar 90°</button>
                             <button
                               type="button"
@@ -9985,7 +10072,7 @@ onPointerMove={onEditCropPointerMove}
                   onClick={handleDriveAdminLogin}
                   disabled={!backendReady || isVerifyingGoogleToken}
                 >
-                  {isVerifyingGoogleToken ? "Memeriksa Token..." : "Masuk dengan Token Drive"}
+                  {isVerifyingGoogleToken ? "Memeriksa sesi Google..." : "Masuk dengan Google"}
                 </button>
               </div>
             </section>
@@ -9997,7 +10084,7 @@ onPointerMove={onEditCropPointerMove}
             <section className="admin-hero">
               <div className="admin-hero-row">
                 <div>
-                  <span className="start-eyebrow">Administrator</span>
+                  <span className="start-eyebrow admin-account-name">Halo, {getAdminFirstName(adminUser)}</span>
                   <h1>Admin Panel</h1>
                 </div>
                 <div className="admin-hero-right">
@@ -10007,7 +10094,7 @@ onPointerMove={onEditCropPointerMove}
                     className="logout-button"
                     onClick={handleGoogleLogout}
                   >
-                    Logout ({adminUser.email})
+                    Keluar
                   </button>
                 </div>
               </div>
@@ -10045,8 +10132,8 @@ onPointerMove={onEditCropPointerMove}
                      {isConnectingDrive
                        ? "Menghubungkan..."
                        : driveAuthReady
-                         ? "Reconnect Drive"
-                         : "Login"}
+                         ? "Ganti Akun Google"
+                         : "Masuk dengan Google"}
                      </button>
                   <button
                     type="button"
@@ -10598,11 +10685,113 @@ onPointerMove={onEditCropPointerMove}
                 )}
               </section>
 
+              <section className="admin-card admin-col-left admin-camera-live-card" hidden={adminTab !== 'camera'}>
+                <div className="template-panel-header">
+                  <div>
+                    <h2>Live View Kamera</h2>
+                    <span>{selectedCameraProvider?.camera?.model || activeCameraLabel || selectedCameraProvider?.name || "Pratinjau langsung kamera"}</span>
+                  </div>
+                  <span className={`admin-camera-status-pill ${cameraActive && !captureOnly ? "is-live" : ""}`}>
+                    {captureOnly
+                      ? selectedCameraProvider?.connected
+                        ? "Siap Capture"
+                        : "Belum Terhubung"
+                      : cameraActive
+                        ? "Live"
+                        : "Menunggu"}
+                  </span>
+                </div>
+                <div className="admin-camera-live-frame">
+                  {adminTab === 'camera' && (
+                    <>
+                      <video
+                        ref={attachCameraVideoElement}
+                        className={`admin-camera-live-video ${cameraPreviewSource === "backend" ? "camera-preview-hidden" : ""}`}
+                        style={captureGlowStyle}
+                        autoPlay
+                        playsInline
+                        muted
+                        onCanPlay={handleBrowserCameraReady}
+                        onLoadedData={handleBrowserCameraReady}
+                        onPlaying={handleBrowserCameraReady}
+                      />
+                      {backendReady && !captureOnly && cameraPreviewSource !== "browser" && (
+                        <img
+                          className="admin-camera-live-video"
+                          src={`${API_URL}/camera-stream?v=${streamVersion}`}
+                          alt="Live view kamera"
+                          style={captureGlowStyle}
+                          onLoad={handleBackendCameraLoad}
+                          onError={handleBackendCameraError}
+                        />
+                      )}
+                    </>
+                  )}
+                  {(captureOnly || !cameraActive) && (
+                    <div className="admin-camera-live-empty">
+                      {captureOnly
+                        ? selectedCameraProvider?.connected
+                          ? "Kamera siap mengambil foto. Live view tidak tersedia untuk provider ini."
+                          : selectedCameraProvider?.message || "Kamera USB belum terhubung."
+                        : "Menghubungkan live view kamera..."}
+                    </div>
+                  )}
+                  {backendReady &&
+                    selectedCameraProvider?.capabilities?.autofocus === true &&
+                    cameraPreviewReady && (
+                      <button
+                        type="button"
+                        className="capture-autofocus"
+                        onClick={handlePreviewAutofocus}
+                        disabled={isAutofocusing || isCapturing}
+                      >
+                        <span>{isAutofocusing ? "Meminta autofokus…" : "Ketuk untuk fokus"}</span>
+                      </button>
+                    )}
+                </div>
+                <div className="admin-camera-live-meta">
+                  <span>{cameraWidth}×{cameraHeight} · {cameraFps} FPS</span>
+                  <span>
+                    {cameraSettings.exposureMode === "manual" ? "Exposure Manual" : "Exposure Auto"}
+                    {cameraSettings.shutterSpeed !== "auto" ? ` · ${cameraSettings.shutterSpeed}s` : ""}
+                    {cameraSettings.iso !== "auto" ? ` · ISO ${cameraSettings.iso}` : ""}
+                    {` · WB ${cameraSettings.whiteBalanceMode === "auto" ? "Auto" : `${cameraSettings.whiteBalance}K`}`}
+                  </span>
+                </div>
+                <div className="admin-action-row">
+                  <button
+                    type="button"
+                    className="secondary-button compact"
+                    onClick={async () => {
+                      if (cameraProvider === "webcam") {
+                        stopBrowserCamera();
+                        window.setTimeout(() => startBrowserCamera(), 200);
+                      } else if (backendReady && !captureOnly) {
+                        await fetch(`${API_URL}/camera/start`, { method: "POST" }).catch(() => {});
+                        setStreamVersion(Date.now());
+                      }
+                    }}
+                  >
+                    Muat Ulang Live View
+                  </button>
+                  {backendReady && selectedCameraProvider?.capabilities?.autofocus === true && (
+                    <button
+                      type="button"
+                      className="secondary-button compact"
+                      onClick={handlePreviewAutofocus}
+                      disabled={isAutofocusing || isCapturing}
+                    >
+                      {isAutofocusing ? "Memfokuskan..." : "Autofokus"}
+                    </button>
+                  )}
+                </div>
+              </section>
+
               <section className="admin-card admin-col-right" hidden={adminTab !== 'camera'}>
                 <div className="template-panel-header">
                   <div>
-                    <h2>Kamera</h2>
-                    <span>Pilih kamera dan atur resolusi.</span>
+                    <h2>Kamera &amp; Exposure</h2>
+                    <span>Atur kamera, exposure, white balance, dan warna sambil memantau live view.</span>
                   </div>
                 </div>
                 <div className="camera-admin-grid">
@@ -10638,6 +10827,17 @@ onPointerMove={onEditCropPointerMove}
                     </select>
                   </label>
                   <p className="booth-setting-help">Tersedia pada kamera FC.SDK yang mendukung autofokus live view. Kamera memakai area fokus yang sudah dipilih pada bodi.</p>
+                  <label className="camera-device-row">
+                    <span>Beauty Glow</span>
+                    <select value={String(beautyGlowEnabled)}
+                      onChange={(event) => setPhotoboothAdminSettings((current) => ({
+                        ...current, beautyGlowEnabled: event.target.value === "true",
+                      }))}>
+                      <option value="false">Nonaktif</option>
+                      <option value="true">Aktif</option>
+                    </select>
+                  </label>
+                  <p className="booth-setting-help">Terapkan efek cahaya lembut pada live view dan hasil foto booth.</p>
                   <div className="camera-device-row">
                     <span>Perangkat</span>
                     <select
@@ -10687,128 +10887,7 @@ onPointerMove={onEditCropPointerMove}
                       />
                     </label>
                   </div>
-                  <details className="camera-advanced-toggle">
-                    <summary>Pengaturan lanjutan</summary>
-                    <div className="camera-slider-grid">
-                      <label>
-                        <span>Brightness</span>
-                        <input
-                          type="range"
-                          min={-1}
-                          max={1}
-                          step={0.05}
-                          value={cameraBrightness}
-                          onChange={(e) => setCameraBrightness(Number(e.target.value))}
-                        />
-                        <span className="slider-val">{cameraBrightness.toFixed(2)}</span>
-                      </label>
-                      <label>
-                        <span>Contrast</span>
-                        <input
-                          type="range"
-                          min={-1}
-                          max={1}
-                          step={0.05}
-                          value={cameraContrast}
-                          onChange={(e) => setCameraContrast(Number(e.target.value))}
-                        />
-                        <span className="slider-val">{cameraContrast.toFixed(2)}</span>
-                      </label>
-                      <label>
-                        <span>Saturation</span>
-                        <input
-                          type="range"
-                          min={-1}
-                          max={1}
-                          step={0.05}
-                          value={cameraSaturation}
-                          onChange={(e) => setCameraSaturation(Number(e.target.value))}
-                        />
-                        <span className="slider-val">{cameraSaturation.toFixed(2)}</span>
-                      </label>
-                      <label>
-                        <span>Sharpness</span>
-                        <input
-                          type="range"
-                          min={-1}
-                          max={1}
-                          step={0.05}
-                          value={cameraSharpness}
-                          onChange={(e) => setCameraSharpness(Number(e.target.value))}
-                        />
-                        <span className="slider-val">{cameraSharpness.toFixed(2)}</span>
-                      </label>
-                      <label>
-                        <span>Exposure Compensation</span>
-                        <input
-                          type="range"
-                          min={-3}
-                          max={3}
-                          step={0.1}
-                          value={cameraExposureComp}
-                          onChange={(e) => setCameraExposureComp(Number(e.target.value))}
-                        />
-                        <span className="slider-val">{cameraExposureComp.toFixed(1)}</span>
-                      </label>
-                      <label>
-                        <span>White Balance Temp (K)</span>
-                        <input
-                          type="range"
-                          min={2500}
-                          max={10000}
-                          step={100}
-                          value={cameraWhiteBalance}
-                          onChange={(e) => setCameraWhiteBalance(Number(e.target.value))}
-                        />
-                        <span className="slider-val">{cameraWhiteBalance}K</span>
-                      </label>
-                    </div>
-                    <div className="admin-action-row" style={{ marginTop: 6 }}>
-                      <button
-                        type="button"
-                        className="secondary-button compact"
-                        onClick={async () => {
-                          if (cameraStreamRef.current) {
-                            const track = cameraStreamRef.current.getVideoTracks()[0];
-                            if (track) {
-                              try {
-                                await track.applyConstraints({
-                                  advanced: [{
-                                    brightness: cameraBrightness === 0 ? undefined : cameraBrightness,
-                                    contrast: cameraContrast === 0 ? undefined : cameraContrast,
-                                    saturation: cameraSaturation === 0 ? undefined : cameraSaturation,
-                                    sharpness: cameraSharpness === 0 ? undefined : cameraSharpness,
-                                    exposureCompensation: cameraExposureComp === 0 ? undefined : cameraExposureComp,
-                                    colorTemperature: cameraWhiteBalance === 5600 ? undefined : cameraWhiteBalance,
-                                   }].filter(c => Object.values(c).some(v => v !== undefined))}
-                                 );
-                              } catch (e) {
-                                console.warn('applyConstraints not supported:', e);
-                              }
-                            }
-                          }
-                          try {
-                            await fetch(`${API_URL}/camera/settings`, {
-                              method: 'POST',
-                              headers: { 'Content-Type': 'application/json' },
-                              body: JSON.stringify({
-                                CAP_PROP_BRIGHTNESS: Math.round((cameraBrightness + 1) * 127),
-                                CAP_PROP_CONTRAST: Math.round((cameraContrast + 1) * 127),
-                                CAP_PROP_SATURATION: Math.round((cameraSaturation + 1) * 127),
-                                CAP_PROP_SHARPNESS: Math.round((cameraSharpness + 1) * 127),
-                                CAP_PROP_EXPOSURE: cameraExposureComp,
-                                CAP_PROP_WHITE_BALANCE_BLUE_U: cameraWhiteBalance,
-                              }),
-                            });
-                          } catch (e) {
-                            console.warn('backend camera settings failed:', e);
-                          }
-                        }}
-                      >
-                        Terapkan ke Kamera
-                      </button>
-                    </div>
-                  </details>
+                  {renderCameraSettings()}
                   <div className="admin-action-row">
                     <button
                       type="button"
@@ -10818,7 +10897,7 @@ onPointerMove={onEditCropPointerMove}
                         setTimeout(() => startBrowserCamera(), 300);
                       }}
                     >
-                      Terapkan
+                      Terapkan Resolusi
                     </button>
                   </div>
                 </div>

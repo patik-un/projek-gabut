@@ -64,6 +64,8 @@ from queue_db import (
     retry_failed_queue,
 )
 from upload.upload_oauth import (
+    DriveAuthInProgress,
+    DriveLoginRequired,
     DriveUploadError,
     create_drive_folder,
     force_drive_login,
@@ -192,7 +194,23 @@ camera_stream_enabled = False
 camera_stream_generation = 0
 camera_stream_lock = threading.Lock()
 camera_props = {}
+camera_props_version = 0
 camera_props_lock = threading.Lock()
+
+
+def apply_opencv_camera_props(cap):
+    with camera_props_lock:
+        props_snapshot = list(camera_props.items())
+        version = camera_props_version
+
+    for prop_id, value in props_snapshot:
+        if not isinstance(prop_id, int):
+            continue
+        try:
+            cap.set(prop_id, value)
+        except Exception:
+            pass
+    return version
 
 
 def set_camera_stream_enabled(enabled):
@@ -259,12 +277,7 @@ def open_camera():
                     latest_frame = frame.copy()
 
                 print(f"✅ Kamera index {camera_index} aktif")
-                with camera_props_lock:
-                    for prop_id, value in camera_props.items():
-                        try:
-                            cap.set(prop_id, value)
-                        except Exception:
-                            pass
+                apply_opencv_camera_props(cap)
                 return cap
 
             time.sleep(0.05)
@@ -286,6 +299,11 @@ def get_frame_snapshot(timeout_seconds=2):
                 return latest_frame.copy()
 
         time.sleep(0.05)
+
+    # Jika stream kamera aktif, perangkat kamera sudah digunakan oleh stream.
+    # Jangan buka ulang kamera — itu menyebabkan error "device busy".
+    if is_camera_stream_enabled():
+        return None
 
     cap = open_camera()
 
@@ -642,13 +660,17 @@ def trigger_drive_login():
         try:
             # Paksa login browser yang baru, bukan memakai akun/token lama.
             force_drive_login(expected_generation=reserved_generation)
-        except Exception as e:
-            print(f"Error during background login: {e}")
+        except Exception as error:
+            print(f"Error during background Drive login: {type(error).__name__}")
 
     thread = threading.Thread(target=run_login, daemon=True)
     thread.start()
 
-    return {"success": True, "message": "Proses login telah dimulai. Silakan cek browser Anda."}
+    return {
+        "success": True,
+        "message": "Proses login telah dimulai. Silakan cek browser Anda.",
+        "login_attempt_id": reserved_generation,
+    }
 
 @app.get("/system/health")
 def authenticated_health():
@@ -754,21 +776,21 @@ def auth_drive_connect():
         user = get_drive_user_profile()
         status = get_drive_auth_status()
 
-        if not status["token_exists"] or not status["valid"]:
-            return JSONResponse(
-                status_code=200,
-                content={
-                    "success": False,
-                    "message": "Login diperlukan",
-                    "drive": status
-                }
-            )
+        if not status["token_exists"] or not status["valid"] or not status["has_required_scopes"]:
+            raise DriveLoginRequired()
 
         return {
             "success": True,
             "drive": status,
             "user": user
         }
+    except DriveLoginRequired as error:
+        return JSONResponse(
+            status_code=401,
+            content={"success": False, "message": str(error), "drive": get_drive_auth_status()},
+        )
+    except DriveAuthInProgress as error:
+        return JSONResponse(status_code=409, content={"success": False, "message": str(error)})
     except Exception as error:
         return JSONResponse(
             status_code=500,
@@ -2403,9 +2425,12 @@ def generate_camera_frames():
         return
 
     print("✅ Kamera stream aktif dari server.py")
+    applied_props_version = camera_props_version
 
     try:
         while is_camera_stream_enabled(generation):
+            if applied_props_version != camera_props_version:
+                applied_props_version = apply_opencv_camera_props(cap)
 
             ret, frame = cap.read()
 
@@ -2499,6 +2524,14 @@ async def capture_photo(request: Request):
                 await run_in_threadpool(camera_manager.capture, output_path)
             except CameraProviderError as error:
                 return JSONResponse(status_code=503, content={"success": False, "message": str(error)})
+            # Mirror captured image so result matches live view (selfie mode).
+            try:
+                mirrored = cv2.imread(output_path)
+                if mirrored is not None:
+                    mirrored = cv2.flip(mirrored, 1)
+                    cv2.imwrite(output_path, mirrored, [int(cv2.IMWRITE_JPEG_QUALITY), 100])
+            except Exception:
+                pass
             return complete_capture(output_path)
 
         if data_base64:
@@ -2593,6 +2626,7 @@ def get_camera_settings():
 
 @app.post("/camera/settings")
 async def set_camera_settings(request: Request):
+    global camera_props_version
     payload = await request.json()
 
     if camera_manager.selected != "webcam":
@@ -2605,12 +2639,15 @@ async def set_camera_settings(request: Request):
     with camera_props_lock:
         camera_props.clear()
         for key, value in payload.items():
+            if value is None:
+                continue
             if key.startswith("CAP_PROP_"):
                 prop_id = getattr(cv2, key, None)
                 if prop_id is not None:
                     camera_props[prop_id] = value
             else:
                 camera_props[key] = value
+        camera_props_version += 1
 
     return {
         "success": True,

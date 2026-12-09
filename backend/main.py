@@ -18,16 +18,10 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--canon-edsdk-bridge"]:
 
     raise SystemExit(run_canon_bridge(sys.argv[2:]))
 
-import uvicorn
+from parent_guard import managed_parent_alive
 from runtime_logging import configure_console_output
 
 configure_console_output()
-
-from detect.detect import start_detector
-from queue_db import start_upload_worker
-from api.server import app as fastapi_app
-from parent_guard import managed_parent_alive
-
 
 system_running = True
 api_process = None
@@ -81,6 +75,9 @@ atexit.register(cleanup_api_server)
 
 def start_api_server():
     global api_server, api_thread
+    import uvicorn
+    from api.server import app as fastapi_app
+
     api_port = os.environ.get("EVENT_BOOTH_BACKEND_PORT", "8000")
 
     config = uvicorn.Config(
@@ -100,18 +97,25 @@ def start_api_server():
 
 def main():
     global system_running
-    from instance_lock import acquire_instance_lock
+    from instance_lock import InstanceAlreadyRunningError, acquire_instance_lock
     from runtime_paths import get_backend_dir
     parent_pid = os.environ.get("EVENT_BOOTH_PARENT_PID")
     if not managed_parent_alive(parent_pid):
         raise RuntimeError("Proses aplikasi induk sudah berhenti")
-    instance_lock = acquire_instance_lock(get_backend_dir(__file__))
-    from queue_db import cancel_app_update
-    cancel_app_update()
+    try:
+        instance_lock = acquire_instance_lock(get_backend_dir(__file__))
+    except InstanceAlreadyRunningError as error:
+        print(error, file=sys.stderr)
+        return 1
+
     atexit.unregister(cleanup_api_server)
     atexit.register(instance_lock.close)
     atexit.register(cleanup_api_server)
 
+    from detect.detect import start_detector
+    from queue_db import cancel_app_update, start_upload_worker
+
+    cancel_app_update()
     print("🚀 AUTO PHOTO SYSTEM STARTING...")
 
     start_api_server()
@@ -143,4 +147,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
