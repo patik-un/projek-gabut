@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { BOOTH_APPEARANCE_THEMES, boothAppearanceStyle } from './boothAppearance.js';
 import './BoothAppearance.css';
 
-export default function BoothAppearanceSettings({ apiUrl, backendReady, appearanceState }) {
+export default function BoothAppearanceSettings({ apiUrl, backendReady, appearanceState, onOpenTextLayout }) {
   const { appearance, loading, busy, error, save, reload, uploadFile } = appearanceState;
   const [draft, setDraft] = useState(appearance), [message, setMessage] = useState('');
   useEffect(() => { setDraft(appearance); }, [appearance]);
@@ -10,7 +10,9 @@ export default function BoothAppearanceSettings({ apiUrl, backendReady, appearan
   const select = patch => { setDraft(current => ({ ...current, ...patch })); setMessage(''); };
   return <section className="admin-card booth-appearance-card">
     <div className="template-panel-header"><div><h2>Tampilan Photobooth</h2>
-      <span>Pilih suasana untuk acara pernikahan Anda.</span></div></div>
+      <span>Pilih suasana untuk acara pernikahan Anda.</span></div>
+      <button className="secondary-button compact" type="button" onClick={onOpenTextLayout}>Buka editor desain</button>
+    </div>
     <p className="booth-appearance-help">Orientasi layar berlaku di seluruh aplikasi. Tema berlaku selama sesi photobooth, termasuk fullscreen.</p>
     <fieldset className="booth-appearance-fields" disabled={locked}>
       <legend className="booth-appearance-legend">Orientasi & tema</legend>

@@ -37,5 +37,6 @@ export async function requestGifAssets(apiUrl, { photoFrames = [], backgroundDat
       filename: job.kind === "photos" ? "photobooth-photos.gif" : "photobooth-animated-strip.gif", width: data.width, height: data.height, frameCount: data.frame_count };
   }));
   return { assets: results.filter((item) => item.status === "fulfilled").map((item) => item.value),
-    errors: results.flatMap((item, index) => item.status === "rejected" ? [`${jobs[index].label}: ${item.reason?.message || "Gagal membuat GIF"}`] : []) };
+    errors: results.flatMap((item, index) => item.status === "rejected"
+      ? [{ kind: jobs[index].kind, message: item.reason?.message }] : []) };
 }

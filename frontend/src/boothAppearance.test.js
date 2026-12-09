@@ -1,8 +1,68 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeBoothAppearance, boothAppearanceStyle, createBoothAppearanceController } from './boothAppearance.js';
+import { createBoothScreenCopy } from './boothScreenText.js';
+import { boothElementStyle } from './boothElementLayout.js';
+import * as appearanceModule from './boothAppearance.js';
 
 const image = '/watermark-files/booth_background_0123456789abcdef0123456789abcdef.jpg';
+test('portrait and landscape designs resolve independently and preserve legacy settings', async () => {
+  const screen_text = { 'start.title': { text: 'Sesi Foto', x: 30 } };
+  const screen_elements = { 'header.logo': { style: { width: 120 } } };
+  const portrait = { screen_text: { 'start.title': { text: 'Halo Portrait', x: 50 } }, screen_elements: {} };
+  let saved;
+  let sent;
+  const controller = createBoothAppearanceController({
+    request: async (_path, options) => {
+      if (options?.body) { sent = JSON.parse(options.body); return { ...sent, screen_text, screen_elements }; }
+      return { theme: 'default', screen_text, screen_elements };
+    },
+    onChange: value => { saved = value; },
+  });
+  await controller.load();
+  assert.equal(await controller.save({ orientation_designs: { portrait } }), true);
+  assert.deepEqual(sent.orientation_designs, { portrait });
+  assert.deepEqual(appearanceModule.boothDesignFor(saved, 'portrait'), portrait);
+  assert.deepEqual(appearanceModule.boothDesignFor(saved, 'landscape'), { screen_text, screen_elements });
+});
+
+test('saves text typography and element styling independently and turns them into safe styles', async () => {
+  const text = { 'start.title': { style: { font: 'georgia', font_size: 42, font_weight: 700, color: '#ff5588', letter_spacing: 1.5 } } };
+  const elements = { 'header.logo': { x: 72, y: 15, style: { width: 144, height: 50, opacity: 80, fit: 'contain' } } };
+  let sent;
+  const controller = createBoothAppearanceController({ request: async (_path, options) => (sent = JSON.parse(options.body)) });
+  assert.equal(await controller.save({ screen_text: text, screen_elements: elements }), true);
+  assert.deepEqual(sent.screen_text, text);
+  assert.deepEqual(sent.screen_elements, elements);
+  const heading = createBoothScreenCopy(sent.screen_text).position('start.title');
+  assert.match(heading.fontFamily, /Georgia/);
+  assert.equal(heading.fontSize, 42);
+  assert.equal(heading.fontWeight, 700);
+  assert.equal(heading.color, '#ff5588');
+  const logo = boothElementStyle('header.logo', sent.screen_elements);
+  assert.equal(logo.width, 144);
+  assert.equal(logo.height, 50);
+  assert.equal(logo.opacity, 0.8);
+  assert.equal(logo['--booth-label-x'], 72);
+  assert.equal(boothElementStyle('header.logo', { 'header.logo': { style: { background: 'url(https://example.com/)', opacity: 0 } } }), undefined);
+});
+
+test('screen text and position survive a save, while missing dynamic values use the default text', async () => {
+  let request;
+  const controller = createBoothAppearanceController({
+    request: async (_path, options) => { request = JSON.parse(options.body); return request; },
+  });
+  const screen_text = { 'strip.continue': { text: 'Kamera untuk {count} foto', x: 8, y: 3 } };
+  assert.equal(await controller.save({ screen_text }), true);
+  assert.deepEqual(request.screen_text, screen_text);
+  const copy = createBoothScreenCopy(screen_text);
+  assert.equal(copy.text('strip.continue', { count: 3 }), 'Kamera untuk 3 foto');
+  assert.equal(copy.position('strip.continue')['--booth-label-x'], 8);
+  const invalid = createBoothScreenCopy({ 'strip.continue': { text: 'Kamera' } });
+  assert.equal(invalid.text('strip.continue', { count: 4 }), 'Lanjut ke Kamera · 4 Foto ✨');
+  assert.equal(invalid.position('strip.continue'), undefined);
+});
+
 test('display orientation defaults to landscape and is saved with booth appearance', async () => {
   assert.equal(normalizeBoothAppearance({ display_orientation: 'invalid' }).display_orientation, 'landscape');
   assert.equal(normalizeBoothAppearance({ display_orientation: 'portrait' }).display_orientation, 'portrait');

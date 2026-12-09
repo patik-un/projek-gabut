@@ -42,7 +42,7 @@
 
 .app[data-app-orientation="portrait"] .photobooth-drive-panel {
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: max-content max-content max-content;
+  grid-template-rows: max-content max-content minmax(min-content, 1fr);
   align-content: start;
   gap: 12px;
 }
@@ -58,7 +58,7 @@
 
 .app[data-app-orientation="portrait"] .final-strip-render {
   flex: none;
-  height: clamp(236px, 42dvh, 620px);
+  height: clamp(155px, 29dvh, 620px);
   padding: 8px;
 }
 
@@ -82,13 +82,13 @@
 }
 
 .app[data-app-orientation="portrait"] .drive-qr-card {
-  --delivery-qr-size: clamp(120px, 17dvh, 156px);
+  --delivery-qr-size: clamp(130px, 18dvh, 300px);
   order: 0;
   grid-template-columns: minmax(0, var(--delivery-qr-size)) minmax(0, 1fr);
   grid-template-rows: auto auto auto;
   align-content: center;
   justify-items: start;
-  max-width: 420px;
+  max-width: 700px;
   padding: 10px;
   gap: 4px 12px;
 }
@@ -113,4 +113,5 @@
 
 .app[data-app-orientation="portrait"] .photobooth-drive-panel .step-footer {
   grid-row: 3;
+  align-self: end;
 }

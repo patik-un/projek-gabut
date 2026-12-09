@@ -87,6 +87,52 @@ class BoothAppearanceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 200)
         self.assertEqual(Image.open(io.BytesIO(raw)).format, "JPEG")
 
+    async def test_custom_screen_text_and_positions_survive_reload_and_theme_changes(self):
+        screen_text = {"start.title": {"text": "Selamat datang!", "x": 12, "y": 8.5}}
+        status, saved = await self.call("POST", {"theme": "pink", "screen_text": screen_text})
+        self.assertEqual(status, 200)
+        self.assertEqual(saved["screen_text"], screen_text)
+        self.assertEqual((await self.call(app=self.make_app()))[1], saved)
+        self.assertEqual((await self.call("POST", {"theme": "floral"}))[1]["screen_text"], screen_text)
+        self.assertEqual((await self.upload())[1]["screen_text"], screen_text)
+        self.assertNotIn("screen_text", (await self.call("POST", {"theme": "default", "screen_text": {}}))[1])
+
+    async def test_invalid_text_or_position_leaves_saved_appearance_intact(self):
+        _, saved = await self.call("POST", {"theme": "pink"})
+        for value in ({"x": 101}, {"y": True}, {"text": "x" * 301}, {"text": "\ud800"}, {"style": "position:fixed"}):
+            status, _ = await self.call("POST", {"theme": "floral", "screen_text": {"start.title": value}})
+            self.assertEqual(status, 400)
+            self.assertEqual((await self.call())[1], saved)
+
+    async def test_styled_labels_and_elements_persist_and_reject_arbitrary_css(self):
+        text = {"start.title": {"style": {"font": "georgia", "font_size": 42, "color": "#ff5588"}}}
+        elements = {"header.logo": {"x": 72, "y": 15, "style": {"width": 144, "height": 50, "opacity": 80}}}
+        status, saved = await self.call("POST", {"theme": "pink", "screen_text": text, "screen_elements": elements})
+        self.assertEqual(status, 200)
+        self.assertEqual(saved["screen_text"], text)
+        self.assertEqual(saved["screen_elements"], elements)
+        self.assertEqual((await self.call(app=self.make_app()))[1], saved)
+        for invalid in ({"font": "any font"}, {"background_color": "url(https://example.com)"}, {"width": True}, {"opacity": 0}):
+            rejected, _ = await self.call("POST", {"theme": "pink", "screen_elements": {"header.logo": {"style": invalid}}})
+            self.assertEqual(rejected, 400)
+            self.assertEqual((await self.call())[1], saved)
+        self.assertEqual((await self.upload())[1]["screen_elements"], elements)
+
+    async def test_orientation_designs_merge_without_overwriting_other_orientations(self):
+        legacy = {"header.logo": {"style": {"width": 120}}}
+        landscape = {"screen_text": {"start.title": {"text": "Sesi Foto", "x": 30}}}
+        portrait = {"screen_elements": {"header.logo": {"x": 50, "style": {"width": 85}}}}
+        await self.call("POST", {"theme": "default", "screen_elements": legacy})
+        status, _ = await self.call("POST", {"theme": "default", "orientation_designs": {"landscape": landscape}})
+        self.assertEqual(status, 200)
+        status, result = await self.call("POST", {"theme": "pink", "orientation_designs": {"portrait": portrait}})
+        self.assertEqual(status, 200)
+        self.assertEqual(result["orientation_designs"], {"landscape": landscape, "portrait": portrait})
+        self.assertEqual(result["screen_elements"], legacy)
+        self.assertEqual((await self.call(app=self.make_app()))[1], result)
+        self.assertEqual((await self.call("POST", {"theme": "pink", "orientation_designs": {"square": portrait}}))[0], 400)
+        self.assertEqual((await self.upload())[1]["orientation_designs"], result["orientation_designs"])
+
     async def test_rejects_bad_config_and_client_asset_paths_without_changing_config(self):
         for payload in ({"theme": "custom", "dim": 35}, {"theme": "../pink", "dim": 35},
                         {"theme": "pink", "dim": 35, "image_url": "/etc/passwd"},
@@ -157,3 +203,23 @@ class BoothAppearanceTests(unittest.IsolatedAsyncioTestCase):
         config = (self.directory / "booth_appearance.json").read_bytes()
         self.assertEqual((await self.call())[1], {"theme": "default", "dim": 35, "image_url": None, "has_image": False, "display_orientation": "landscape"})
         self.assertEqual((self.directory / "booth_appearance.json").read_bytes(), config)
+
+    async def test_screen_elements_per_orientation_saved_and_loaded(self):
+        elements = {
+            "landscape": {"header.logo": {"x": 72, "y": 15, "style": {"width": 144}}},
+            "portrait": {"header.logo": {"x": 50, "y": 10, "style": {"width": 120}}},
+        }
+        status, saved = await self.call("POST", {"theme": "pink", "screen_elements": elements})
+        self.assertEqual(status, 200)
+        self.assertEqual(saved["screen_elements"], elements)
+        reloaded = (await self.call(app=self.make_app()))[1]
+        self.assertEqual(reloaded["screen_elements"], elements)
+
+    async def test_screen_elements_invalid_orientation_rejected(self):
+        _, saved = await self.call("POST", {"theme": "pink"})
+        status, _ = await self.call("POST", {
+            "theme": "floral",
+            "screen_elements": {"bad_key": {"header.logo": {"x": 0, "y": 0}}},
+        })
+        self.assertEqual(status, 400)
+        self.assertEqual((await self.call())[1], saved)

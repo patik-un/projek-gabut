@@ -25,8 +25,12 @@ import { useBoothFullscreen } from './useBoothFullscreen.js';
 import { AdminOperationsTabs, PhotoboothStorageSettings, PrintOperationsSettings, TimingOperationsSettings } from './BoothOperationsSettings.jsx';
 import './BoothOperations.css';
 import BoothAppearanceSettings from './BoothAppearanceSettings.jsx';
+import BoothScreenTextSettings from './BoothScreenTextSettings.jsx';
 import { useBoothAppearance } from './useBoothAppearance.js';
-import { boothAppearanceStyle } from './boothAppearance.js';
+import { boothAppearanceStyle, boothDesignFor } from './boothAppearance.js';
+import { createBoothScreenCopy } from './boothScreenText.js';
+import { boothElementStyle } from './boothElementLayout.js';
+import { useBoothTextPlacement } from './useBoothTextPlacement.js';
 import './PhotoboothDelivery.css';
 import {
   buildBackendCameraSettingsPayload,
@@ -36,6 +40,7 @@ import {
 } from "./cameraSettings.js";
 
 const API_URL = "http://127.0.0.1:8000";
+const defaultBoothCopy = createBoothScreenCopy();
 const DRIVE_SIGNED_OUT_KEY = "event-booth-drive-signed-out";
 const BEAUTY_GLOW_FILTER = "brightness(1.09) contrast(0.93) saturate(1.05) sepia(0.05)";
 
@@ -1075,6 +1080,15 @@ const hasMovedCarouselRef = useRef(false);
   const [isRetryingFailed, setIsRetryingFailed] = useState(false);
   const [backendReady, setBackendReady] = useState(false);
   const boothAppearance = useBoothAppearance(API_URL, backendReady);
+  const boothDesign = boothDesignFor(boothAppearance.appearance);
+  const boothCopy = createBoothScreenCopy(boothDesign.screen_text);
+  const boothElement = (id, original) => {
+    const style = activeView === "photobooth" ? boothElementStyle(id, boothDesign.screen_elements) : undefined;
+    return style ? { ...original, ...style } : original;
+  };
+  const boothLayoutRoot = useRef(null);
+  useBoothTextPlacement(boothLayoutRoot, activeView === "photobooth" && startupComplete,
+    boothDesign.screen_text, photoboothStep, boothDesign.screen_elements);
   const [streamVersion, setStreamVersion] = useState(Date.now());
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraPreviewReady, setCameraPreviewReady] = useState(false);
@@ -1089,7 +1103,7 @@ const hasMovedCarouselRef = useRef(false);
   const selectedCameraProvider = cameraProviders.find((provider) => provider.id === cameraProvider);
   const { captureOnly, manual: manualCaptureReady, automatic: autoCameraReady } =
     getCameraCaptureReadiness(selectedCameraProvider, cameraActive, cameraPreviewReady);
-  const [status, setStatus] = useState("Menunggu kamera...");
+  const [status, setStatus] = useState({ copyId: "notice.camera_pending" });
   const [captures, setCaptures] = useState([]);
   const [photoQueue, setPhotoQueue] = useState([]);
   const [watermark, setWatermark] = useState(null);
@@ -3183,7 +3197,7 @@ const hasMovedCarouselRef = useRef(false);
   const handleStartPhotoboothSession = async () => {
     if (photoboothSessionStartingRef.current) return;
     if (!backendReady) {
-      setStatus("Backend belum siap");
+      setStatus({ copyId: "notice.backend_pending" });
       return;
     }
 
@@ -3191,7 +3205,7 @@ const hasMovedCarouselRef = useRef(false);
     captureSessionRevisionRef.current += 1;
     clearAutoCaptureTimers();
     clearPhotoboothGifs();
-    setStatus("Menyiapkan sesi baru...");
+    setStatus({ copyId: "notice.session_prepare" });
     try {
       const data = await requestBackendJson(`${API_URL}/photobooth/session/start`, {
         method: "POST",
@@ -3229,7 +3243,7 @@ const hasMovedCarouselRef = useRef(false);
           ? sessionTemplate.slots
           : getStripSlots(photoboothPhotoCount, activePaperSize);
 
-      setStatus("Sesi baru siap, kamera akan aktif untuk atur posisi");
+      setStatus({ copyId: "notice.session_ready" });
       setAutoCaptureCountdown(null);
       setAutoCaptureLabel("Menyiapkan...");
       setAutoCaptureReady(false);
@@ -3274,7 +3288,7 @@ const hasMovedCarouselRef = useRef(false);
   };
 
   const handleFinishPhotoboothSession = async () => {
-    setStatus("Membersihkan sesi photobooth...");
+    setStatus({ copyId: "notice.session_cleanup" });
     resetPhotoboothLocalSession();
     setPhotoboothStep(1);
 
@@ -3297,7 +3311,7 @@ const hasMovedCarouselRef = useRef(false);
       captureSessionRevisionRef.current += 1;
       await loadCaptures();
       await loadPhotoQueue();
-      setStatus("Sesi selesai, siap untuk user berikutnya");
+      setStatus({ copyId: "notice.session_finished" });
     } catch (error) {
       setStatus(error.message || "Sesi lokal dibersihkan, file lama perlu dicek");
     } finally {
@@ -3308,12 +3322,12 @@ const hasMovedCarouselRef = useRef(false);
   const handleCapture = async ({ automatic = false } = {}) => {
     if (!pageVisible || document.hidden || sessionTimeExpired) return false;
     if (isCapturing || captureInFlightRef.current || cameraSettingsInFlightRef.current || !backendReady) {
-      setStatus("Kamera belum siap");
+      setStatus({ copyId: "notice.camera_pending_capture" });
       return false;
     }
 
     if (!retakeTarget && captures.length >= photoboothCaptureCount) {
-      setStatus(`Sesi ini sudah berisi ${photoboothCaptureCount} foto`);
+      setStatus({ copyId: "notice.photos_full", values: { count: photoboothCaptureCount } });
       return false;
     }
 
@@ -3323,7 +3337,8 @@ const hasMovedCarouselRef = useRef(false);
     setIsCapturing(true);
     setAutoCaptureCountdown(null);
     setAutoCaptureLabel("Mengambil...");
-    setStatus(retakeTarget ? `Mengulang Foto ${captures.length}...` : automatic ? `Mengambil Foto ${captures.length + 1} otomatis...` : "Mengambil foto...");
+    setStatus({ copyId: retakeTarget ? "notice.retaking" : automatic ? "notice.capturing_auto" : "notice.capturing",
+      values: { count: retakeTarget ? captures.length : captures.length + 1 } });
     let shutterSucceeded = false;
 
     try {
@@ -3348,7 +3363,7 @@ const hasMovedCarouselRef = useRef(false);
 
       shutterSucceeded = true;
       if (sessionRevision !== captureSessionRevisionRef.current) return false;
-      setStatus(retakeTarget ? 'Foto ulang tersimpan' : `Foto ${captures.length + 1} tersimpan`);
+      setStatus({ copyId: retakeTarget ? "notice.retake_saved" : "notice.capture_saved", values: { count: captures.length + 1 } });
       const nextCaptureCount = captures.length + (retakeTarget ? 0 : 1);
       setStreamVersion(Date.now());
       setCaptureReviewAttempts(count => retakeTarget ? count + 1 : 0);
@@ -3365,7 +3380,7 @@ const hasMovedCarouselRef = useRef(false);
         setAutoCaptureLabel("Selesai");
         setSlotPhotoMap(createEmptyStripMap(photoboothPhotoCount, photoboothPhotoCount));
         setPhotoboothEditMode("strip");
-        setStatus(`${photoboothCaptureCount} foto selesai, menyiapkan hasil...`);
+        setStatus({ copyId: "notice.preparing_result", values: { count: photoboothCaptureCount } });
       }
 
       return true;
@@ -3399,7 +3414,7 @@ const hasMovedCarouselRef = useRef(false);
         method: "POST",
         timeoutMs: 12000,
       });
-      setStatus("Perintah autofokus dikirim ke kamera.");
+      setStatus({ copyId: "notice.focus" });
     } catch (error) {
       setStatus(error.message || "Autofokus gagal.");
     } finally {
@@ -3425,9 +3440,7 @@ const hasMovedCarouselRef = useRef(false);
     setAutoCaptureCountdown(null);
     setAutoCaptureReady(false);
     setAutoCaptureLabel("Menyiapkan ulang foto");
-    setStatus(photoboothAdminSettings.mode === 'admin'
-      ? "Atur posisi, lalu tekan Ambil Foto untuk mengulang."
-      : "Atur posisi, foto diulang setelah hitungan mundur.");
+    setStatus({ copyId: photoboothAdminSettings.mode === 'admin' ? "notice.retake_admin" : "notice.retake_auto" });
     setCaptureReviewRemaining(0);
   };
 
@@ -3535,17 +3548,14 @@ const hasMovedCarouselRef = useRef(false);
         if (isOtoMode) {
           const nextOtoStep = photoboothAdminSettings.editEnabled ? 4 : 5;
           setPhotoboothStep(nextOtoStep);
-          setStatus(
-            photoboothAdminSettings.editEnabled
-              ? `${photoboothCaptureCount} foto selesai, silakan edit strip`
-              : `${photoboothCaptureCount} foto selesai, strip siap dikirim atau dicetak`
-          );
+          setStatus({ copyId: photoboothAdminSettings.editEnabled ? "notice.ready_edit" : "notice.ready_result",
+            values: { count: photoboothCaptureCount } });
         } else if (photoboothAdminSettings.editEnabled) {
           setPhotoboothStep(3);
-          setStatus(`${photoboothCaptureCount} foto selesai, silakan edit strip`);
+          setStatus({ copyId: "notice.ready_edit", values: { count: photoboothCaptureCount } });
         } else {
           setPhotoboothStep(4);
-          setStatus(`${photoboothCaptureCount} foto selesai, strip siap dikirim atau dicetak`);
+          setStatus({ copyId: "notice.ready_result", values: { count: photoboothCaptureCount } });
         }
       }, 0);
 
@@ -5881,7 +5891,8 @@ const hasMovedCarouselRef = useRef(false);
           photoboothSlotCaptures.map((_, index) => getPhotoboothEffect(photoEffectMap[index]).filter), { loadImage }) : Promise.resolve([]),
         overlays.length ? renderPhotoboothStrip({ excludeAnimatedStickers: true }) : Promise.resolve(null),
       ]);
-      const errors = prepared.flatMap((result, index) => result.status === "rejected" ? [`${index === 0 ? "GIF foto" : "GIF strip"}: ${result.reason?.message || "Gagal menyiapkan GIF"}`] : []);
+      const errors = prepared.flatMap((result, index) => result.status === "rejected"
+        ? [{ kind: index === 0 ? "photos" : "animated-strip", message: result.reason?.message }] : []);
       const result = await requestGifAssets(API_URL, { photoFrames: prepared[0].status === "fulfilled" ? prepared[0].value : [],
         overlays, backgroundData: prepared[1].status === "fulfilled" ? prepared[1].value?.dataUrl : null });
       if (revision !== photoboothGifRevisionRef.current) return [];
@@ -5890,7 +5901,7 @@ const hasMovedCarouselRef = useRef(false);
       setPhotoboothGifErrors([...errors, ...result.errors]);
       return result.assets;
     } catch (error) {
-      if (revision === photoboothGifRevisionRef.current) setPhotoboothGifErrors([error.message || "Gagal membuat GIF"]);
+      if (revision === photoboothGifRevisionRef.current) setPhotoboothGifErrors([{ message: error.message }]);
       return [];
     } finally { if (revision === photoboothGifRevisionRef.current) setIsPreparingPhotoboothGif(false); }
   };
@@ -5901,7 +5912,7 @@ const hasMovedCarouselRef = useRef(false);
     }
 
     setIsUploadingPhotoboothDrive(true);
-    setStatus("Membuat strip dan folder Google Drive...");
+    setStatus({ copyId: "notice.drive_prepare" });
 
     try {
       const existingDataBase64 = renderedDataBase64 ||
@@ -5929,7 +5940,7 @@ const hasMovedCarouselRef = useRef(false);
       }
 
       setPhotoboothDriveResult(data);
-      setStatus(data.queued ? "Hasil tersimpan lokal; pengiriman Drive akan dicoba ulang otomatis." : `Folder ${data.folder_name} dibuat`);
+      setStatus({ copyId: data.queued ? "notice.drive_queued" : "notice.drive_created", values: { folder: data.folder_name } });
       loadPhotoQueue().catch(() => {});
       return data.queued ? "queued" : true;
     } catch (error) {
@@ -5965,13 +5976,13 @@ const hasMovedCarouselRef = useRef(false);
   const prepareTimedBoothPreview = async () => {
     const revision = captureSessionRevisionRef.current;
     setIsRenderingPhotoboothPreview(true);
-    setStatus('Menyiapkan pratinjau hasil…');
+    setStatus({ copyId: "notice.preview_prepare" });
     try {
       const composite = await renderPhotoboothStrip();
       if (revision !== captureSessionRevisionRef.current) return;
       setPhotoboothFinalPreviewUrl(composite.dataUrl);
       setPhotoboothStep(isOtoPhotoboothMode ? 5 : 4);
-      setStatus('Waktu edit selesai. Periksa hasil sebelum cetak dan simpan.');
+      setStatus({ copyId: "notice.edit_finished" });
     } catch (error) {
       if (revision === captureSessionRevisionRef.current) setStatus(`Pratinjau gagal: ${error.message || error}. Gunakan tombol lanjut untuk mencoba lagi.`);
     } finally {
@@ -5982,11 +5993,11 @@ const hasMovedCarouselRef = useRef(false);
   const finalizePhotobooth = async () => {
     if (photoboothFinalizationLockRef.current || isFinalizingPhotobooth || isRenderingPhotoboothPreview) return;
     if (photoboothSlotCaptures.length < photoboothCaptureCount) {
-      setStatus(`Ambil ${photoboothCaptureCount} foto dulu sebelum menyimpan`);
+      setStatus({ copyId: "notice.missing_photos", values: { count: photoboothCaptureCount } });
       return;
     }
     if (filledStripSlotCount < Math.min(activePhotoboothTemplateSlots.length, photoboothPhotoCount)) {
-      setStatus("Isi semua kotak strip dulu sebelum menyimpan");
+      setStatus({ copyId: "notice.missing_slots" });
       return;
     }
 
@@ -5996,7 +6007,7 @@ const hasMovedCarouselRef = useRef(false);
     setPhotoboothDeliveryStatus({ drive: "pending", printer: "pending" });
     setPhotoboothDriveResult(null);
     setPrintError("");
-    setStatus("Menyusun strip final beresolusi tinggi...");
+    setStatus({ copyId: "notice.final_preparing" });
 
     try {
       const composite = await renderPhotoboothStrip();
@@ -6224,11 +6235,8 @@ const hasMovedCarouselRef = useRef(false);
 
     setIsPrintingStrip(true);
     setPrintError("");
-    setStatus(
-      automatic
-        ? `Mencetak otomatis ${paperSize.toUpperCase()} ke ${printerName}...`
-        : `Mencetak ${paperSize.toUpperCase()} ke ${printerName}...`
-    );
+    const printValues = { paper: paperSize.toUpperCase(), printer: printerName };
+    setStatus({ copyId: automatic ? "notice.printing_auto" : "notice.printing", values: printValues });
 
     try {
       const response = await fetch(`${API_URL}/photobooth/print`, {
@@ -6252,7 +6260,7 @@ const hasMovedCarouselRef = useRef(false);
         throw new Error(data.message || "Gagal mencetak strip");
       }
 
-      setStatus(`Strip ${paperSize.toUpperCase()} dikirim ke printer ${printerName}`);
+      setStatus({ copyId: "notice.printed", values: printValues });
       return true;
     } catch (error) {
       const message = error.message || "Gagal mencetak strip";
@@ -6941,18 +6949,19 @@ const hasMovedCarouselRef = useRef(false);
 
   const photoboothStepItems = isOtoMode
     ? [
-        { step: 1, label: "Mulai" },
-        { step: 2, label: "Pilih Tema & Strip" },
-        { step: 3, label: "Ambil Foto" },
-        { step: 4, label: "Edit Foto" },
-        { step: 5, label: "Print & Kirim" },
+        { step: 1, copyId: "header.start" },
+        { step: 2, copyId: "header.strip" },
+        { step: 3, copyId: "header.capture" },
+        { step: 4, copyId: "header.edit" },
+        { step: 5, copyId: "header.result" },
       ].filter((item) => photoboothAdminSettings.editEnabled || item.step !== 4)
     : [
-        { step: 1, label: "Mulai" },
-        { step: 2, label: "Foto" },
-        { step: 3, label: "Edit" },
-        { step: 4, label: "Kirim" },
+        { step: 1, copyId: "header.start" },
+        { step: 2, copyId: "header.capture_admin" },
+        { step: 3, copyId: "header.edit_admin" },
+        { step: 4, copyId: "header.result_admin" },
       ].filter((item) => photoboothAdminSettings.editEnabled || item.step !== 3);
+  const headerStepCopy = photoboothStepItems.find((item) => item.step === photoboothStep)?.copyId;
   const photoboothCurrentStepIndex = Math.max(
     0,
     photoboothStepItems.findIndex((item) => item.step === photoboothStep)
@@ -6983,27 +6992,30 @@ const hasMovedCarouselRef = useRef(false);
     const label = type === "sticker" ? "stiker" : "teks";
     const scaleStep = type === "sticker" ? 0.15 : 0.1;
     const item = (type === "sticker" ? stripDecorations : stripTexts).find((entry) => entry.id === selectedDecoration.id);
+    const moveCopy = type === "sticker" ? "edit.sticker_move" : "edit.text_move";
     return (
-      <div className="studio-selection-toolbar">
-        <span>{type === "sticker" ? "Tarik stiker untuk geser, sudut untuk ukuran, dan ↻ untuk putar." : "Geser teks pada strip. Gunakan A− / A+ atau tombol ukuran di bawah."}</span>
-        <output className="studio-decoration-size" aria-label={`Ukuran ${label}`}>Ukuran {Math.round((item?.scale || 1) * 100)}%</output>
+      <div data-booth-element="edit.selection_tools" className="studio-selection-toolbar" style={boothElement("edit.selection_tools")}>
+        <span style={boothCopy.position(moveCopy)}>{boothCopy.text(moveCopy)}</span>
+        <output className="studio-decoration-size" style={boothCopy.position("edit.decoration_size")} aria-label={`Ukuran ${label}`}>
+          {boothCopy.text("edit.decoration_size", { size: Math.round((item?.scale || 1) * 100) })}
+        </output>
         <div className="selection-btn-group">
-          <button type="button" className="secondary-button compact" aria-label={`Perkecil ${label}`}
-            onClick={() => updateSelectedDecorationScale(-scaleStep)}>Perkecil</button>
-          <button type="button" className="secondary-button compact" aria-label={`Perbesar ${label}`}
-            onClick={() => updateSelectedDecorationScale(scaleStep)}>Perbesar</button>
-          <button type="button" className="danger-button compact" aria-label={`Hapus ${label}`}
-            onClick={() => handleDeleteDecoration(type, selectedDecoration.id)}>Hapus</button>
+          <button type="button" className="secondary-button compact" style={boothCopy.position("edit.smaller")} aria-label={`Perkecil ${label}`}
+            onClick={() => updateSelectedDecorationScale(-scaleStep)}>{boothCopy.text("edit.smaller")}</button>
+          <button type="button" className="secondary-button compact" style={boothCopy.position("edit.larger")} aria-label={`Perbesar ${label}`}
+            onClick={() => updateSelectedDecorationScale(scaleStep)}>{boothCopy.text("edit.larger")}</button>
+          <button type="button" className="danger-button compact" style={boothCopy.position("edit.remove_decoration")} aria-label={`Hapus ${label}`}
+            onClick={() => handleDeleteDecoration(type, selectedDecoration.id)}>{boothCopy.text("edit.remove_decoration")}</button>
         </div>
         <details className="studio-inline-options">
-          <summary>Posisi & putaran</summary>
+          <summary style={boothCopy.position("edit.decoration_position")}>{boothCopy.text("edit.decoration_position")}</summary>
           <div className="selection-btn-group">
-            <button type="button" className="secondary-button compact" aria-label={`Geser ${label} ke kiri`}
-              onClick={() => nudgeSelectedDecorationHorizontally(-2)}>← Kiri</button>
-            <button type="button" className="secondary-button compact" aria-label={`Geser ${label} ke kanan`}
-              onClick={() => nudgeSelectedDecorationHorizontally(2)}>Kanan →</button>
-            <button type="button" className="secondary-button compact" aria-label={`Putar ${label}`}
-              onClick={() => updateSelectedDecorationRotation(type === "sticker" ? 20 : 15)}>Putar</button>
+            <button type="button" className="secondary-button compact" style={boothCopy.position("edit.decoration_left")} aria-label={`Geser ${label} ke kiri`}
+              onClick={() => nudgeSelectedDecorationHorizontally(-2)}>{boothCopy.text("edit.decoration_left")}</button>
+            <button type="button" className="secondary-button compact" style={boothCopy.position("edit.decoration_right")} aria-label={`Geser ${label} ke kanan`}
+              onClick={() => nudgeSelectedDecorationHorizontally(2)}>{boothCopy.text("edit.decoration_right")}</button>
+            <button type="button" className="secondary-button compact" style={boothCopy.position("edit.decoration_rotate")} aria-label={`Putar ${label}`}
+              onClick={() => updateSelectedDecorationRotation(type === "sticker" ? 20 : 15)}>{boothCopy.text("edit.decoration_rotate")}</button>
           </div>
         </details>
       </div>
@@ -7294,39 +7306,69 @@ const hasMovedCarouselRef = useRef(false);
   );
 
   const themedBooth = activeView === "photobooth" && boothAppearance.appearance.theme !== "default";
-  const fullscreenLabel = boothFullscreen.fullscreen ? "Keluar dari fullscreen" : "Masuk fullscreen";
+  const fullscreenLabel = boothCopy.text(boothFullscreen.fullscreen ? "header.exit_fullscreen" : "header.fullscreen");
+  const stageClockCopy = boothTimer.clock?.stage === "selection" ? "timeout.strip" : "timeout.edit";
+  const stripCountCopy = doubleStripEnabled ? "start.two_strips" : "start.one_strip";
+  const autoPrintCopy = photoboothAdminSettings.autoPrintEnabled ? "start.auto_print" : "start.no_print";
+  const captureTitleCopy = showResult ? "capture.review_title" : retakeTarget ? "capture.retake_title"
+    : captures.length >= photoboothCaptureCount ? "capture.done_title" : "capture.title";
+  const captureHintCopy = showResult ? "capture.review_hint" : autoCaptureCountdown !== null
+    ? "capture.countdown_hint" : "capture.instructions";
+  const captureFocusCopy = isAutofocusing ? "capture.focus_pending" : "capture.focus";
+  const captureCameraCopy = captureOnly ? manualCaptureReady ? "capture.without_preview" : "capture.disconnected" : "capture.inactive";
+  const captureButtonCopy = isCapturing ? "capture.shooting" : "capture.shoot";
+  const captureNextCopy = isOtoMode && !photoboothAdminSettings.editEnabled ? "capture.result" : "capture.edit";
+  const editStepCopy = isOtoMode ? "edit.step" : "edit.step_admin";
+  const editFilterTitleCopy = studioFilterScope === "selected" ? "edit.photo_title" : "edit.select_filter";
+  const editSwapCopy = pendingSwapSlot === null ? "edit.swap" : "edit.cancel_swap";
+  const editNextCopy = isFinalizingPhotobooth ? "edit.saving" : "edit.continue";
+  const deliveryHintCopy = photoboothDriveResult?.queued ? "result.queued_hint" : photoboothDriveResult ? "result.ready_hint" : "result.digital_hint";
+  const deliveryStatusCopy = {
+    queued: "result.queued", failed: "result.upload_failed", success: "result.upload_ready", pending: "result.upload_pending",
+  }[photoboothDeliveryStatus.drive] || "result.no_upload";
+  const printStatusCopy = { success: "result.print_sent", failed: "result.print_failed", pending: "result.print_pending" }[photoboothDeliveryStatus.printer] || "result.waiting";
+  const printButtonCopy = isFinalizingPhotobooth ? "result.preparing" : "result.print_save";
+  const stripCardWidth = boothElement("strip.card")?.width;
+  const resultStripName = selectedPhotoboothStrip?.name || activePhotoboothTemplate?.name;
+  const resultInstructionsCopy = resultStripName ? "result.instructions" : "result.instructions_default";
+  const statusText = typeof status === "string" ? status
+    : (activeView === "photobooth" ? boothCopy : defaultBoothCopy).text(status?.copyId, status?.values);
   return (
-    <div className={`app${activeView === "photobooth" ? " booth-active" : ""}${boothFullscreen.fullscreen && activeView === "photobooth" ? " booth-fullscreen" : ""}${themedBooth ? " booth-themed" : ""}`}
+    <div ref={boothLayoutRoot} className={`app${activeView === "photobooth" ? " booth-active" : ""}${boothFullscreen.fullscreen && activeView === "photobooth" ? " booth-fullscreen" : ""}${themedBooth ? " booth-themed" : ""}`}
       data-app-orientation={boothAppearance.appearance.display_orientation}
       data-booth-theme={themedBooth ? boothAppearance.appearance.theme : undefined}
       style={themedBooth ? boothAppearanceStyle(boothAppearance.appearance, API_URL) : undefined}>
       {themedBooth && <div className="booth-backdrop" aria-hidden="true"><div className="booth-backdrop-dim" /></div>}
-      <header className="topbar" inert={sessionTimeExpired || isRenderingPhotoboothPreview}>
-        <div className="app-brand">
-          <img src={sisikitaCompanyLogo} alt="Sisikita Creative" />
+      <header data-booth-element="header.bar" style={boothElement("header.bar")} className="topbar" inert={sessionTimeExpired || isRenderingPhotoboothPreview}>
+        <div data-booth-element="header.branding" style={boothElement("header.branding")} className="app-brand">
+          <img data-booth-element="header.logo" style={boothElement("header.logo")} src={sisikitaCompanyLogo} alt="Sisikita Creative" />
           <div>
-            <strong>Event Booth Studio</strong>
-            <span>Photobooth & Drive Delivery</span>
+            <strong style={activeView === "photobooth" ? boothCopy.position("header.brand") : undefined}>
+              {activeView === "photobooth" ? boothCopy.text("header.brand") : "Event Booth Studio"}
+            </strong>
+            <span style={activeView === "photobooth" ? boothCopy.position("header.subtitle") : undefined}>
+              {activeView === "photobooth" ? boothCopy.text("header.subtitle") : "Photobooth & Drive Delivery"}
+            </span>
           </div>
         </div>
         {/* Step indicators for Photobooth */}
         {activeView === "photobooth" && (
           <>
-            <div className="topbar-step-indicator" aria-label="Langkah Photobooth">
+            <div data-booth-element="header.steps" style={boothElement("header.steps")} className="topbar-step-indicator" aria-label="Langkah Photobooth">
               {photoboothStepItems.map((item, idx) => (
-                <button
+                <button data-booth-element="header.step_dot" style={boothElement("header.step_dot")}
                   key={`topbar-pb-step-${item.step}`}
                   type="button"
                   className={photoboothStep === item.step ? "step-num active" : "step-num"}
                   onClick={() => setPhotoboothStep(item.step)}
-                  title={`Langkah ${idx + 1}: ${item.label}`}
+                  title={`Langkah ${idx + 1}: ${boothCopy.text(item.copyId)}`}
                 >
                   {idx + 1}
                 </button>
               ))}
             </div>
-            <span className="topbar-file-count">
-              {photoboothStepItems.find((i) => i.step === photoboothStep)?.label || `Step ${photoboothStep}`}
+            <span className="topbar-file-count" style={boothCopy.position(headerStepCopy)}>
+              {boothCopy.text(headerStepCopy) || `Step ${photoboothStep}`}
             </span>
           </>
         )}
@@ -7408,34 +7450,38 @@ const hasMovedCarouselRef = useRef(false);
         )}
 
         {activeView === "admin" && <span className="topbar-file-count">Pengaturan Administrator</span>}
-        <div className="tabs" role="tablist" aria-label="Mode aplikasi">
+        <div data-booth-element="header.navigation" style={boothElement("header.navigation")} className="tabs" role="tablist" aria-label="Mode aplikasi">
            <button
              type="button"
              className={activeView === "photobooth" ? "tab active" : "tab"}
              onClick={() => setActiveView("photobooth")}
+             style={activeView === "photobooth" ? boothCopy.position("header.tab_photobooth") : undefined}
            >
-             Photobooth
+             {activeView === "photobooth" ? boothCopy.text("header.tab_photobooth") : "Photobooth"}
            </button>
            <button
              type="button"
              className={activeView === "upload" ? "tab active" : "tab"}
              onClick={() => setActiveView("upload")}
+             style={activeView === "photobooth" ? boothCopy.position("header.tab_upload") : undefined}
            >
-             Auto Upload
+             {activeView === "photobooth" ? boothCopy.text("header.tab_upload") : "Auto Upload"}
            </button>
            <button
              type="button"
              className={activeView === "edit" ? "tab active" : "tab"}
              onClick={() => setActiveView("edit")}
+             style={activeView === "photobooth" ? boothCopy.position("header.tab_edit") : undefined}
            >
-             Edit & Optimasi
+             {activeView === "photobooth" ? boothCopy.text("header.tab_edit") : "Edit & Optimasi"}
            </button>
            <button
              type="button"
              className={activeView === "admin" ? "tab active" : "tab"}
              onClick={() => setActiveView("admin")}
+             style={activeView === "photobooth" ? boothCopy.position("header.tab_admin") : undefined}
            >
-             Admin
+             {activeView === "photobooth" ? boothCopy.text("header.tab_admin") : "Admin"}
            </button>
         </div>
         {activeView === "photobooth" && (
@@ -7444,6 +7490,7 @@ const hasMovedCarouselRef = useRef(false);
             className="booth-fullscreen-toggle"
             aria-label={fullscreenLabel}
             title={fullscreenLabel}
+            style={boothCopy.position(boothFullscreen.fullscreen ? "header.exit_fullscreen" : "header.fullscreen")}
             onClick={() => boothFullscreen.change(!boothFullscreen.fullscreen)}
           >
             <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -7456,18 +7503,18 @@ const hasMovedCarouselRef = useRef(false);
       </header>
 
       {activeView === 'photobooth' && (boothFullscreen.error || boothTimer.clock?.stageRemaining != null ||
-        (boothTimer.clock?.sessionRemaining != null && ['capture', 'editing'].includes(boothTimer.clock.stage))) && <div className="booth-mode-tools">
+        (boothTimer.clock?.sessionRemaining != null && ['capture', 'editing'].includes(boothTimer.clock.stage))) && <div data-booth-element="timeout.clock_row" style={boothElement("timeout.clock_row")} className="booth-mode-tools">
         {boothTimer.clock?.stageRemaining !== null && boothTimer.clock?.stageRemaining !== undefined &&
-          <span className="booth-clock">{boothTimer.clock.stage === 'selection' ? 'Pilih strip' : 'Edit foto'}: {formatBoothTime(boothTimer.clock.stageRemaining)}</span>}
+          <span className="booth-clock" style={boothCopy.position(stageClockCopy)}>{boothCopy.text(stageClockCopy, { time: formatBoothTime(boothTimer.clock.stageRemaining) })}</span>}
         {boothTimer.clock?.sessionRemaining !== null && boothTimer.clock?.sessionRemaining !== undefined && ['capture','editing'].includes(boothTimer.clock.stage) &&
-          <span className="booth-clock">Sisa sesi: {formatBoothTime(boothTimer.clock.sessionRemaining)}</span>}
+          <span className="booth-clock" style={boothCopy.position("timeout.remaining")}>{boothCopy.text("timeout.remaining", { time: formatBoothTime(boothTimer.clock.sessionRemaining) })}</span>}
         {boothFullscreen.error && <span role="alert">{boothFullscreen.error}</span>}
       </div>}
-      {activeView === 'photobooth' && sessionTimeExpired && <div className="booth-time-shade">
-        <section className="booth-time-dialog" role="dialog" aria-modal="true" aria-labelledby="booth-time-title">
-          <h2 id="booth-time-title">Waktu sesi habis</h2><p>Sesi dijeda. Foto tetap tersedia. Lanjutkan sesi bersama operator atau akhiri untuk pengguna berikutnya.</p>
-          <div className="admin-action-row"><button type="button" className="secondary-button compact" onClick={boothTimer.resume}>Lanjutkan sesi</button>
-            <button type="button" className="upload-button compact" disabled={boothBusy} onClick={handleFinishPhotoboothSession}>Akhiri sesi</button></div>
+      {activeView === 'photobooth' && sessionTimeExpired && <div data-booth-element="timeout.shade" style={boothElement("timeout.shade")} className="booth-time-shade">
+        <section data-booth-element="timeout.dialog" style={boothElement("timeout.dialog")} className="booth-time-dialog" role="dialog" aria-modal="true" aria-labelledby="booth-time-title">
+          <h2 style={boothCopy.position("timeout.title")} id="booth-time-title">{boothCopy.text("timeout.title")}</h2><p style={boothCopy.position("timeout.message")}>{boothCopy.text("timeout.message")}</p>
+          <div data-booth-element="timeout.actions" style={boothElement("timeout.actions")} className="admin-action-row"><button style={boothCopy.position("timeout.resume")} type="button" className="secondary-button compact" onClick={boothTimer.resume}>{boothCopy.text("timeout.resume")}</button>
+            <button style={boothCopy.position("timeout.finish")} type="button" className="upload-button compact" disabled={boothBusy} onClick={handleFinishPhotoboothSession}>{boothCopy.text("timeout.finish")}</button></div>
         </section>
       </div>}
       {activeView === "photobooth" ? (
@@ -7480,21 +7527,21 @@ const hasMovedCarouselRef = useRef(false);
           <section className="photobooth-wizard">
             {/* MODE OTO - LANGKAH 1: MULAI FOTO */}
             {isOtoMode && photoboothStep === 1 && (
-              <section className="step-panel photobooth-start-panel">
-                <div className="start-card hero-oto-start">
-                  <div className="start-copy">
-                    <span className="start-eyebrow">Event Photobooth Studio</span>
-                    <h1>Mulai Sesi Photobooth</h1>
-                    <p>Tekan atau sentuh tombol di bawah untuk memilih tema & layout strip foto Anda.</p>
+              <section data-booth-element="start.panel" style={boothElement("start.panel")} className="step-panel photobooth-start-panel">
+                <div data-booth-element="start.welcome" style={boothElement("start.welcome")} className="start-card hero-oto-start">
+                  <div data-booth-element="start.intro" style={boothElement("start.intro")} className="start-copy">
+                    <span style={boothCopy.position("start.brand")} className="start-eyebrow">{boothCopy.text("start.brand")}</span>
+                    <h1 style={boothCopy.position("start.title")}>{boothCopy.text("start.title")}</h1>
+                    <p style={boothCopy.position("start.instructions")}>{boothCopy.text("start.instructions")}</p>
                   </div>
                   <button
                     type="button"
                     className="upload-button compact start-session-button"
                     onClick={preparePhotoboothStripSelection}
                     disabled={!backendReady}
-                    style={{ minWidth: "240px", fontSize: "16px", padding: "14px 28px", marginTop: "16px" }}
+                    style={{ minWidth: "240px", fontSize: "16px", padding: "14px 28px", marginTop: "16px", ...boothCopy.position("start.action") }}
                   >
-                    {"📸 Mulai Foto"}
+                    {boothCopy.text("start.action")}
                   </button>
                 </div>
               </section>
@@ -7502,16 +7549,16 @@ const hasMovedCarouselRef = useRef(false);
 
             {/* MODE OTO - LANGKAH 2: TAMPILAN STRIP */}
             {isOtoMode && photoboothStep === 2 && (
-              <section className="step-panel photobooth-step2-panel">
-                <div className="oto-step2-header">
-                  <div className="step2-badge">Langkah 2 dari 5</div>
-                  <h1>Pilih Strip Foto</h1>
-                  <p>Geser ke kiri / kanan atau gunakan tombol panah untuk memilih template strip.</p>
+              <section data-booth-element="strip.panel" style={boothElement("strip.panel")} className="step-panel photobooth-step2-panel">
+                <div data-booth-element="strip.heading" style={boothElement("strip.heading")} className="oto-step2-header">
+                  <div style={boothCopy.position("strip.step")} className="step2-badge">{boothCopy.text("strip.step")}</div>
+                  <h1 style={boothCopy.position("strip.title")}>{boothCopy.text("strip.title")}</h1>
+                  <p style={boothCopy.position("strip.instructions")}>{boothCopy.text("strip.instructions")}</p>
                 </div>
 
-                <div className="strip-picker-container">
+                <div data-booth-element="strip.picker" style={boothElement("strip.picker")} className="strip-picker-container">
                   {/* FLOATING NAVIGATION ARROWS */}
-                  <button
+                  <button data-booth-element="strip.previous" style={boothElement("strip.previous")}
                     type="button"
                     className="carousel-nav-arrow carousel-nav-prev"
                     onClick={() => handleScrollCarousel("prev")}
@@ -7520,7 +7567,7 @@ const hasMovedCarouselRef = useRef(false);
                   >
                     ❮
                   </button>
-                  <button
+                  <button data-booth-element="strip.next" style={boothElement("strip.next")}
                     type="button"
                     className="carousel-nav-arrow carousel-nav-next"
                     onClick={() => handleScrollCarousel("next")}
@@ -7533,9 +7580,9 @@ const hasMovedCarouselRef = useRef(false);
                     ❯
                   </button>
 
-                  <div className="strip-picker">
+                  <div className="strip-picker" style={stripCardWidth ? { "--strip-carousel-card-width": `min(100%, ${stripCardWidth}px)` } : undefined}>
                     {visiblePhotoboothStripOptions.length > 0 ? (
-                      <div
+                      <div data-booth-element="strip.carousel" style={boothElement("strip.carousel")}
                         className="strip-carousel"
                         ref={stripCarouselRef}
                         onScroll={handleStripCarouselScroll}
@@ -7558,11 +7605,12 @@ const hasMovedCarouselRef = useRef(false);
                           const stripSize = getStripBaseSize(strip.pose_count, paperSize);
 
                           return (
-                            <button
+                            <button data-booth-element="strip.card" style={boothElement("strip.card")}
                               key={strip.id}
                               type="button"
                               className={`strip-carousel-card${isSelected ? " is-selected" : ""}`}
                               data-strip-option-id={strip.id}
+                              data-booth-text-scope=""
                               aria-pressed={isSelected}
                               onClick={(event) => {
                                 if (hasMovedCarouselRef.current) {
@@ -7573,20 +7621,20 @@ const hasMovedCarouselRef = useRef(false);
                                 centerStripCarouselCard(event.currentTarget);
                               }}
                             >
-                              <div className="strip-card-top-bar">
-                                <span className="strip-card-pose-badge">
-                                  {strip.pose_count} POSE
+                              <div data-booth-element="strip.badge_row" style={boothElement("strip.badge_row")} className="strip-card-top-bar">
+                                <span className="strip-card-pose-badge" style={boothCopy.position("strip.pose")}>
+                                  {boothCopy.text("strip.pose", { count: strip.pose_count })}
                                 </span>
                                 {isSelected && (
-                                  <span className="strip-card-selected-tag">
-                                    DIPILIH ✨
+                                  <span style={boothCopy.position("strip.selected")} className="strip-card-selected-tag">
+                                    {boothCopy.text("strip.selected")}
                                   </span>
                                 )}
                               </div>
-                              <div className="strip-carousel-artboard"
-                                style={{ "--strip-picker-ratio": stripSize.width / stripSize.height }}>
+                              <div data-booth-element="strip.artboard" className="strip-carousel-artboard"
+                                style={boothElement("strip.artboard", { "--strip-picker-ratio": stripSize.width / stripSize.height })}>
                                 {strip.image_url ? (
-                                  <img
+                                  <img data-booth-element="strip.image" style={boothElement("strip.image")}
                                     src={strip.image_url}
                                     alt={`${strip.name}, ${strip.pose_count} pose`}
                                     draggable={false}
@@ -7601,14 +7649,14 @@ const hasMovedCarouselRef = useRef(false);
                                         <span key={`${strip.id}-pose-${index}`} />
                                       ))}
                                     </span>
-                                    <small>{strip.pose_count} POSE</small>
+                                    <small style={boothCopy.position("strip.fallback_pose")}>{boothCopy.text("strip.fallback_pose", { count: strip.pose_count })}</small>
                                   </span>
                                 )}
                               </div>
-                              <div className="strip-card-info">
-                                <span className="strip-carousel-name">{strip.name}</span>
-                                <span className="strip-carousel-meta">
-                                  Template Strip {strip.pose_count} Foto
+                              <div data-booth-element="strip.card_info" style={boothElement("strip.card_info")} className="strip-card-info">
+                                <span data-booth-element="strip.template_name" style={boothElement("strip.template_name")} className="strip-carousel-name">{strip.name}</span>
+                                <span className="strip-carousel-meta" style={boothCopy.position("strip.description")}>
+                                  {boothCopy.text("strip.description", { count: strip.pose_count })}
                                 </span>
                               </div>
                             </button>
@@ -7616,18 +7664,18 @@ const hasMovedCarouselRef = useRef(false);
                         })}
                       </div>
                     ) : (
-                      <div className="strip-carousel-empty">
-                        Template strip belum tersedia.
+                      <div style={boothCopy.position("strip.empty")} className="strip-carousel-empty">
+                        {boothCopy.text("strip.empty")}
                       </div>
                     )}
 
                     {/* PAGINATION DOTS */}
                     {visiblePhotoboothStripOptions.length > 1 && (
-                      <div className="carousel-dots-indicator" aria-label="Indikator pilihan template">
+                      <div data-booth-element="strip.dots" style={boothElement("strip.dots")} className="carousel-dots-indicator" aria-label="Indikator pilihan template">
                         {visiblePhotoboothStripOptions.map((strip) => {
                           const isSelected = strip.id === selectedPhotoboothStrip?.id;
                           return (
-                            <button
+                            <button data-booth-element="strip.dot" style={boothElement("strip.dot")}
                               key={`dot-${strip.id}`}
                               type="button"
                               className={`carousel-dot ${isSelected ? "active" : ""}`}
@@ -7648,30 +7696,33 @@ const hasMovedCarouselRef = useRef(false);
                 </div>
 
                 {/* ACTION NAVIGATION BAR */}
-                <div className="oto-step2-footer-bar">
-                  <button
+                <div data-booth-element="strip.footer" style={boothElement("strip.footer")} className="oto-step2-footer-bar">
+                  <button style={boothCopy.position("strip.back")}
                     type="button"
                     className="secondary-button compact"
                     onClick={() => setPhotoboothStep(1)}
                   >
-                    Kembali
+                    {boothCopy.text("strip.back")}
                   </button>
-                  <div className="step2-footer-info">
-                    <span>Strip Terpilih:</span>
-                    <strong>{selectedPhotoboothStrip?.name || "Pilih salah satu template"}</strong>
+                  <div data-booth-element="strip.summary" style={boothElement("strip.summary")} className="step2-footer-info">
+                    <span style={boothCopy.position("strip.selection")}>{boothCopy.text("strip.selection")}</span>
+                    <strong data-booth-element="strip.chosen_name" style={boothElement("strip.chosen_name", selectedPhotoboothStrip ? undefined : boothCopy.position("strip.choose"))}>
+                      {selectedPhotoboothStrip?.name || boothCopy.text("strip.choose")}
+                    </strong>
                     {selectedPhotoboothStrip && (
-                      <small>({selectedPhotoboothStrip.pose_count} pose foto)</small>
+                      <small style={boothCopy.position("strip.pose_summary")}>{boothCopy.text("strip.pose_summary", { count: selectedPhotoboothStrip.pose_count })}</small>
                     )}
                   </div>
                   <button
                     type="button"
                     className="upload-button compact start-session-button main-cta-glow"
+                    style={boothCopy.position("strip.continue")}
                     onClick={() => {
                       handleStartPhotoboothSession();
                     }}
                     disabled={!backendReady || !selectedPhotoboothStrip}
                   >
-                    Lanjut ke Kamera · {photoboothCaptureCount} Foto ✨
+                    {boothCopy.text("strip.continue", { count: photoboothCaptureCount })}
                   </button>
                 </div>
               </section>
@@ -7679,74 +7730,67 @@ const hasMovedCarouselRef = useRef(false);
 
             {/* MODE ADMIN - LANGKAH 1: MULAI SESI */}
             {!isOtoMode && photoboothStep === 1 && (
-              <section className="step-panel photobooth-start-panel">
-                <div className="start-card">
-                  <div className="start-copy">
-                    <h1>Mulai Photobooth (Admin)</h1>
-                    <p>Sesi dikontrol secara manual oleh Operator Admin. Pastikan user sudah siap di depan kamera.</p>
+              <section data-booth-element="start.panel" style={boothElement("start.panel")} className="step-panel photobooth-start-panel">
+                <div data-booth-element="start.welcome_admin" style={boothElement("start.welcome_admin")} className="start-card">
+                  <div data-booth-element="start.intro" style={boothElement("start.intro")} className="start-copy">
+                    <h1 style={boothCopy.position("start.admin_title")}>{boothCopy.text("start.admin_title")}</h1>
+                    <p style={boothCopy.position("start.admin_instructions")}>{boothCopy.text("start.admin_instructions")}</p>
                   </div>
-                  <div className="start-photo-count">
+                  <div data-booth-element="start.photo_count" style={boothElement("start.photo_count")} className="start-photo-count">
                     <div>
-                      <span>Ringkasan Foto</span>
-                      <strong>{photoboothCaptureCount} Foto ({doubleStripEnabled ? "2 Strip" : "1 Strip"})</strong>
+                      <span style={boothCopy.position("start.summary")}>{boothCopy.text("start.summary")}</span>
+                      <strong style={boothCopy.position("start.photo_summary")}>
+                        {boothCopy.text("start.photo_summary", { count: photoboothCaptureCount, strips: boothCopy.text(stripCountCopy) })}
+                      </strong>
                     </div>
                   </div>
-                  <div className="start-session-meta">
+                  <div data-booth-element="start.session_meta" style={boothElement("start.session_meta")} className="start-session-meta">
                     <span>{activePaperConfig.label}</span>
-                    <span>{doubleStripEnabled ? "2 Strip" : "1 Strip"}</span>
-                    <span>{photoboothAdminSettings.autoPrintEnabled ? "Auto print" : "Tanpa print"}</span>
+                    <span style={boothCopy.position(stripCountCopy)}>{boothCopy.text(stripCountCopy)}</span>
+                    <span style={boothCopy.position(autoPrintCopy)}>{boothCopy.text(autoPrintCopy)}</span>
                   </div>
                   <button
                     type="button"
                     className="upload-button compact start-session-button"
                     onClick={handleStartPhotoboothSession}
+                    style={boothCopy.position("start.admin_action")}
                     disabled={!backendReady}
                   >
-                    {"Mulai Sesi Admin"}
+                    {boothCopy.text("start.admin_action")}
                   </button>
                 </div>
               </section>
             )}
 
             {((isOtoMode && photoboothStep === 3) || (!isOtoMode && photoboothStep === 2)) && (
-              <section className="step-panel photobooth-capture-panel">
+              <section data-booth-element="capture.panel" style={boothElement("capture.panel")} className="step-panel photobooth-capture-panel">
 
-                <div className="capture-strip-panel" aria-label="Preview strip otomatis">
-                  <div className="capture-strip-header">
-                    <div className="capture-session-copy">
-                      <strong>
-                        {showResult
-                          ? `Hasil Foto ${captures.length}`
-                          : retakeTarget
-                            ? `Ulang Foto ${captures.length}`
-                            : captures.length >= photoboothCaptureCount
-                          ? "Semua foto selesai"
-                          : `Foto ${captures.length + 1}`}
+                <div data-booth-element="capture.camera_panel" style={boothElement("capture.camera_panel")} className="capture-strip-panel" aria-label="Preview strip otomatis">
+                  <div data-booth-element="capture.heading" style={boothElement("capture.heading")} className="capture-strip-header">
+                    <div data-booth-element="capture.instructions" style={boothElement("capture.instructions")} className="capture-session-copy">
+                      <strong style={boothCopy.position(captureTitleCopy)}>
+                        {boothCopy.text(captureTitleCopy, { count: showResult || retakeTarget ? captures.length : captures.length + 1 })}
                       </strong>
-                      <span>
-                        {showResult
-                          ? "Preview hasil foto sebentar..."
-                          : autoCaptureCountdown !== null
-                            ? "Tahan posisi sampai kamera mengambil foto."
-                            : "Arahkan wajah ke kamera dan tunggu hitungan."}
+                      <span style={boothCopy.position(captureHintCopy)}>
+                        {boothCopy.text(captureHintCopy)}
                       </span>
                     </div>
-                    <div className="capture-photo-counter">
-                      <strong>
+                    <div data-booth-element="capture.counter" style={boothElement("capture.counter")} className="capture-photo-counter">
+                      <strong style={captureTitleCopy === "capture.done_title" ? boothCopy.position("capture.done") : undefined}>
                         {retakeTarget || showResult
                           ? `${captures.length}`
                           : captures.length >= photoboothCaptureCount
-                            ? "Selesai"
+                            ? boothCopy.text("capture.done")
                             : `${captures.length + 1}`}
                       </strong>
                       <span>/ {photoboothCaptureCount}</span>
                     </div>
                   </div>
-                  <div className="capture-progress">
-                    <span style={{ width: `${captureProgressPercent}%` }} />
+                  <div data-booth-element="capture.progress" style={boothElement("capture.progress")} className="capture-progress">
+                    <span data-booth-element="capture.progress_fill" style={boothElement("capture.progress_fill", { width: `${captureProgressPercent}%` })} />
                   </div>
-                  <div className="capture-camera-wrap">
-                    <div className="capture-strip-background" aria-hidden="true">
+                  <div data-booth-element="capture.camera_area" style={boothElement("capture.camera_area")} className="capture-camera-wrap">
+                    <div data-booth-element="capture.strip_preview" style={boothElement("capture.strip_preview")} className="capture-strip-background" aria-hidden="true">
                       <div
                         className={
                           [
@@ -7822,11 +7866,11 @@ const hasMovedCarouselRef = useRef(false);
                         )}
                       </div>
                     </div>
-                    <div className="capture-camera-frame">
-                      <video
+                    <div data-booth-element="capture.camera_frame" style={boothElement("capture.camera_frame")} className="capture-camera-frame">
+                      <video data-booth-element="capture.live_feed"
                         ref={attachCameraVideoElement}
                         className={`capture-live-camera ${cameraPreviewSource === "backend" ? "camera-preview-hidden" : ""}`}
-                        style={captureGlowStyle}
+                        style={boothElement("capture.live_feed", captureGlowStyle)}
                         autoPlay
                         playsInline
                         muted
@@ -7836,9 +7880,9 @@ const hasMovedCarouselRef = useRef(false);
                         onPlaying={handleBrowserCameraReady}
                       />
                       {backendReady && !captureOnly && cameraPreviewSource !== "browser" && (
-                        <img
+                        <img data-booth-element="capture.live_feed"
                           className="capture-live-camera"
-                          style={captureGlowStyle}
+                          style={boothElement("capture.live_feed", captureGlowStyle)}
                           src={`${API_URL}/camera-stream?v=${streamVersion}`}
                           alt=""
                           aria-hidden={showResult}
@@ -7849,24 +7893,21 @@ const hasMovedCarouselRef = useRef(false);
                       {!showResult && backendReady && photoboothAdminSettings.tapAutofocus &&
                         selectedCameraProvider?.capabilities?.autofocus === true &&
                         cameraPreviewReady && (
-                        <button type="button" className="capture-autofocus"
+                        <button type="button" className="capture-autofocus" style={boothCopy.position(captureFocusCopy)}
                           onClick={handlePreviewAutofocus} disabled={isAutofocusing || isCapturing}>
-                          <span>{isAutofocusing ? "Meminta autofokus…" : "Ketuk untuk fokus"}</span>
+                          <span>{boothCopy.text(captureFocusCopy)}</span>
                         </button>
                       )}
                       {(captureOnly || !cameraActive) && !showResult && (
-                        <div className="capture-camera-empty">
-                          {captureOnly
-                            ? manualCaptureReady
-                              ? "Kamera siap mengambil foto. Live view tidak tersedia."
-                              : selectedCameraProvider?.message || "Kamera USB belum terhubung"
-                            : "Kamera belum aktif"}
+                        <div className="capture-camera-empty" style={boothCopy.position(captureCameraCopy)}>
+                          {captureOnly && !manualCaptureReady && selectedCameraProvider?.message
+                            ? selectedCameraProvider.message : boothCopy.text(captureCameraCopy)}
                         </div>
                       )}
                       {showResult && latestCapture && (
-                        <img
+                        <img data-booth-element="capture.captured_photo"
                           className="capture-result-photo"
-                          style={captureGlowStyle}
+                          style={boothElement("capture.captured_photo", captureGlowStyle)}
                           src={`${latestCapture.image_url}?v=${streamVersion}`}
                           alt={latestCapture.filename}
                         />
@@ -7874,13 +7915,13 @@ const hasMovedCarouselRef = useRef(false);
                       {!showResult && (retakeTarget || captures.length < photoboothCaptureCount) && (
                         <div className="capture-center-status">
                           {autoCaptureReady ? (
-                            <div className="slot-countdown-overlay ready-overlay">
-                              <strong>Siap</strong>
-                              <span>Atur posisi</span>
+                            <div data-booth-element="capture.ready_overlay" style={boothElement("capture.ready_overlay")} className="slot-countdown-overlay ready-overlay">
+                              <strong style={boothCopy.position("capture.ready")}>{boothCopy.text("capture.ready")}</strong>
+                              <span style={boothCopy.position("capture.pose")}>{boothCopy.text("capture.pose")}</span>
                             </div>
                           ) : autoCaptureCountdown !== null ? (
-                            <div className="slot-countdown-overlay countdown-overlay">
-                              <strong>{autoCaptureCountdown}</strong>
+                            <div data-booth-element="capture.countdown_overlay" style={boothElement("capture.countdown_overlay")} className="slot-countdown-overlay countdown-overlay">
+                              <strong data-booth-element="capture.countdown" style={boothElement("capture.countdown")}>{autoCaptureCountdown}</strong>
                             </div>
                           ) : null}
                         </div>
@@ -7889,32 +7930,32 @@ const hasMovedCarouselRef = useRef(false);
                   </div>
                 </div>
 
-                <div className="capture-session-actions">
+                <div data-booth-element="capture.session_actions" style={boothElement("capture.session_actions")} className="capture-session-actions">
                   {!isOtoMode && photoboothAdminSettings.mode === "admin" && (
-                    <details className="capture-camera-settings">
-                      <summary>Pengaturan Kamera</summary>
+                    <details data-booth-element="capture.camera_settings" style={boothElement("capture.camera_settings")} className="capture-camera-settings">
+                      <summary style={boothCopy.position("capture.camera_settings")}>{boothCopy.text("capture.camera_settings")}</summary>
                       {renderCameraSettings()}
                     </details>
                   )}
-                  {showResult && <div className="capture-review-actions" role="group" aria-label="Periksa hasil foto">
-                    <span>Foto {captures.length} · lanjut dalam {Math.ceil(captureReviewRemaining / 1000)} detik</span>
-                    <button type="button" className="upload-button compact" disabled={isCapturing} onClick={acceptCaptureReview}>Pakai Foto</button>
-                    {captureReviewSettings.allowRetake && <button type="button" className="secondary-button compact"
+                  {showResult && <div data-booth-element="capture.review" style={boothElement("capture.review")} className="capture-review-actions" role="group" aria-label="Periksa hasil foto">
+                    <span style={boothCopy.position("capture.review_timer")}>{boothCopy.text("capture.review_timer", { count: captures.length, seconds: Math.ceil(captureReviewRemaining / 1000) })}</span>
+                    <button style={boothCopy.position("capture.accept")} type="button" className="upload-button compact" disabled={isCapturing} onClick={acceptCaptureReview}>{boothCopy.text("capture.accept")}</button>
+                    {captureReviewSettings.allowRetake && <button type="button" className="secondary-button compact" style={boothCopy.position("capture.retake")}
                       disabled={isCapturing || captureReviewAttempts >= captureReviewSettings.maxRetakes} onClick={retakeCaptureReview}>
-                      Ulang Foto ({Math.max(0, captureReviewSettings.maxRetakes - captureReviewAttempts)} tersisa)</button>}
+                      {boothCopy.text("capture.retake", { count: Math.max(0, captureReviewSettings.maxRetakes - captureReviewAttempts) })}</button>}
                   </div>}
-                  <div className="step-footer">
-                    <div>
+                  <div data-booth-element="capture.footer" style={boothElement("capture.footer")} className="step-footer">
+                    <div data-booth-element="capture.footer_counter" style={boothElement("capture.footer_counter")}>
                       <strong>{captures.length}</strong>
-                      <span>{Math.max(0, photoboothCaptureCount - captures.length)} foto lagi</span>
+                      <span style={boothCopy.position("capture.remaining")}>{boothCopy.text("capture.remaining", { count: Math.max(0, photoboothCaptureCount - captures.length) })}</span>
                     </div>
-                    <div className="footer-actions">
-                      <button
+                    <div data-booth-element="capture.footer_actions" style={boothElement("capture.footer_actions")} className="footer-actions">
+                      <button style={boothCopy.position("capture.back")}
                         type="button"
                         className="secondary-button compact"
                         onClick={() => setPhotoboothStep(isOtoMode ? 2 : 1)}
                       >
-                        Kembali
+                        {boothCopy.text("capture.back")}
                       </button>
                       {!isOtoMode && photoboothAdminSettings.mode === "admin" && !showResult && (retakeTarget || captures.length < photoboothCaptureCount) && (
                         <button
@@ -7922,14 +7963,15 @@ const hasMovedCarouselRef = useRef(false);
                           className="upload-button compact"
                           onClick={() => handleCapture({ automatic: false })}
                           disabled={isCapturing || isApplyingCameraSettings || !manualCaptureReady}
-                          style={{ background: "#4fb286", color: "#08110c", fontWeight: "800" }}
+                          style={{ background: "#4fb286", color: "#08110c", fontWeight: "800", ...boothCopy.position(captureButtonCopy) }}
                         >
-                          {isCapturing ? "Mengambil Foto..." : "📸 Ambil Foto"}
+                          {boothCopy.text(captureButtonCopy)}
                         </button>
                       )}
                       <button
                         type="button"
                         className="upload-button compact"
+                        style={boothCopy.position(captureNextCopy)}
                         onClick={() => {
                           setPhotoboothEditMode("strip");
                           setPhotoboothStep(
@@ -7944,9 +7986,7 @@ const hasMovedCarouselRef = useRef(false);
                         }}
                         disabled={showResult || Boolean(retakeTarget) || isCapturing || captures.length < photoboothCaptureCount}
                       >
-                        {isOtoMode && !photoboothAdminSettings.editEnabled
-                          ? "Lanjut Hasil ➔"
-                          : "Lanjut Edit ➔"}
+                        {boothCopy.text(captureNextCopy)}
                       </button>
                     </div>
                   </div>
@@ -7955,27 +7995,31 @@ const hasMovedCarouselRef = useRef(false);
             )}
 
             {((isOtoMode && photoboothStep === 4) || (!isOtoMode && photoboothStep === 3)) && (
-              <section className="step-panel photobooth-edit-panel studio-simple">
-                <div className="studio-top-bar">
+              <section data-booth-element="edit.panel" style={boothElement("edit.panel")} className="step-panel photobooth-edit-panel studio-simple">
+                <div data-booth-element="edit.heading" style={boothElement("edit.heading")} className="studio-top-bar">
                   <div className="studio-top-info">
-                    <span className="studio-badge-step">
-                      {isOtoMode ? "Langkah 4 dari 5" : "Langkah 3 dari 4"}
+                    <span className="studio-badge-step" style={boothCopy.position(editStepCopy)}>
+                      {boothCopy.text(editStepCopy)}
                     </span>
-                    <h1>Edit fotomu</h1>
-                    <p>Klik foto untuk mengatur ukuran dan filternya, atau tambahkan hiasan.</p>
+                    <h1 style={boothCopy.position("edit.title")}>{boothCopy.text("edit.title")}</h1>
+                    <p style={boothCopy.position("edit.instructions")}>{boothCopy.text("edit.instructions")}</p>
                   </div>
-                  <div className="studio-top-badges">
+                  <div data-booth-element="edit.badges" style={boothElement("edit.badges")} className="studio-top-badges">
                     <span className="studio-badge-pill">
-                      {selectedPhotoboothStrip?.name || "Strip Foto"} · {photoboothPhotoCount} foto per strip
+                      <span style={selectedPhotoboothStrip ? undefined : boothCopy.position("edit.default_strip")}>
+                        {selectedPhotoboothStrip?.name || boothCopy.text("edit.default_strip")}
+                      </span>{" · "}<span style={boothCopy.position("edit.strip_count")}>
+                        {boothCopy.text("edit.strip_count", { count: photoboothPhotoCount })}
+                      </span>
                     </span>
                   </div>
                 </div>
 
-                <div className="photo-edit-layout studio-layout">
+                <div data-booth-element="edit.workspace" style={boothElement("edit.workspace")} className="photo-edit-layout studio-layout">
                   {/* HERO PREVIEW CANVAS (LEFT/CENTER) */}
-                  <div className="photo-edit-preview studio-canvas-area">
+                  <div data-booth-element="edit.canvas_area" style={boothElement("edit.canvas_area")} className="photo-edit-preview studio-canvas-area">
                     <div className="studio-canvas-wrapper">
-                      <div
+                      <div data-booth-element="edit.canvas"
                         ref={previewContainerRef}
                         className={[
                           "photobooth-template-preview",
@@ -7985,7 +8029,7 @@ const hasMovedCarouselRef = useRef(false);
                         ]
                           .filter(Boolean)
                           .join(" ")}
-                        style={{ ...editPhotoboothPreviewStyle, backgroundColor: studioFrameColor }}
+                        style={boothElement("edit.canvas", { ...editPhotoboothPreviewStyle, backgroundColor: studioFrameColor })}
                       >
                         {/* PHOTO SLOTS */}
                         {doubleStripEnabled
@@ -8015,8 +8059,9 @@ const hasMovedCarouselRef = useRef(false);
                                       photoEffectMap[photoIndex]
                                     );
                                     return (
-                                      <div
+                                      <div data-booth-element="edit.photo_slot"
                                         data-strip-slot={sideIndex === 0 ? index : undefined}
+                                        data-booth-text-scope=""
                                         role="button"
                                         tabIndex={0}
                                         aria-label={`Edit foto ${(photoIndex ?? sourceSlotIndex) + 1} pada strip ${sideIndex === 0 ? "kiri" : "kanan"}`}
@@ -8045,7 +8090,7 @@ const hasMovedCarouselRef = useRef(false);
                                         onPointerUp={handleStripSlotPointerUp}
                                         onPointerCancel={handleStripSlotPointerUp}
                                         onWheel={(event) => handleStripSlotWheel(event, sourceSlotIndex)}
-                                        style={getPhotoboothTemplateSlotStyle(slot)}
+                                        style={boothElement("edit.photo_slot", getPhotoboothTemplateSlotStyle(slot))}
                                       >
                                         {capture ? (
                                           <img
@@ -8056,15 +8101,15 @@ const hasMovedCarouselRef = useRef(false);
                                             draggable={false}
                                           />
                                         ) : (
-                                          <span>
-                                            Foto {photoIndex !== null ? photoIndex + 1 : index + 1}
+                                          <span style={boothCopy.position("edit.photo")}>
+                                            {boothCopy.text("edit.photo", { count: photoIndex !== null ? photoIndex + 1 : index + 1 })}
                                           </span>
                                         )}
                                       </div>
                                     );
                                   })}
                                 {photoboothPreviewUsesUploadedTemplate && (
-                                  <img
+                                  <img data-booth-element="edit.template_overlay" style={boothElement("edit.template_overlay")}
                                     src={
                                       photoboothTemplateOverlayUrl ||
                                       activePhotoboothTemplate.image_url
@@ -8087,8 +8132,9 @@ const hasMovedCarouselRef = useRef(false);
                                 const savedEffect = getPhotoboothEffect(photoEffectMap[photoIndex]);
 
                                 return (
-                                  <div
+                                  <div data-booth-element="edit.photo_slot"
                                     data-strip-slot={index}
+                                    data-booth-text-scope=""
                                     role="button"
                                     tabIndex={0}
                                     aria-label={`Edit foto ${(photoIndex ?? index) + 1}`}
@@ -8119,7 +8165,7 @@ const hasMovedCarouselRef = useRef(false);
                                     onPointerUp={handleStripSlotPointerUp}
                                     onPointerCancel={handleStripSlotPointerUp}
                                     onWheel={(event) => handleStripSlotWheel(event, index)}
-                                    style={getPhotoboothTemplateSlotStyle(slot)}
+                                    style={boothElement("edit.photo_slot", getPhotoboothTemplateSlotStyle(slot))}
                                   >
                                     {capture ? (
                                       <img
@@ -8130,7 +8176,7 @@ const hasMovedCarouselRef = useRef(false);
                                         draggable={false}
                                       />
                                     ) : (
-                                      <span>Kotak {index + 1}</span>
+                                      <span style={boothCopy.position("edit.slot")}>{boothCopy.text("edit.slot", { count: index + 1 })}</span>
                                     )}
                                   </div>
                                 );
@@ -8138,7 +8184,7 @@ const hasMovedCarouselRef = useRef(false);
 
                         {/* FRAME OVERLAY (IF ANY) */}
                         {photoboothPreviewUsesUploadedTemplate && !doubleStripEnabled && (
-                          <img
+                          <img data-booth-element="edit.template_overlay" style={boothElement("edit.template_overlay")}
                             src={
                               photoboothTemplateOverlayUrl ||
                               activePhotoboothTemplate.image_url
@@ -8154,47 +8200,49 @@ const hasMovedCarouselRef = useRef(false);
                   </div>
 
                   {/* CREATIVE STUDIO TOOLBAR DOCK (RIGHT) */}
-                  <div className="photo-edit-sidebar studio-dock">
+                  <div data-booth-element="edit.tools" style={boothElement("edit.tools")} className="photo-edit-sidebar studio-dock">
                     {doubleStripEnabled && (
-                      <p className="studio-shared-side-note">
-                        Klik foto di strip kiri atau kanan untuk mengatur ukuran dan filter. Foto yang sama ikut berubah di kedua strip.
+                      <p style={boothCopy.position("edit.double_strip")} className="studio-shared-side-note">
+                        {boothCopy.text("edit.double_strip")}
                       </p>
                     )}
-                    <div className="studio-tabs-bar" role="tablist" aria-label="Alat edit foto">
-                      {[["filter", "Filter"], ["decorations", "Stiker & Teks"]]
+                    <div data-booth-element="edit.tool_tabs" style={boothElement("edit.tool_tabs")} className="studio-tabs-bar" role="tablist" aria-label="Alat edit foto">
+                      {[["filter", "edit.filter"], ["decorations", "edit.stickers"]]
                         .filter(([id]) => id === "filter" || publishedEditorItems.stickers.length || publishedEditorItems.texts.length)
-                        .map(([id, label]) => (
+                        .map(([id, copyId]) => (
                         <button key={id} type="button" role="tab" id={`studio-tool-${id}`}
                           aria-selected={editStudioTab === id} aria-controls={`studio-panel-${id}`}
                           className={`studio-tab-btn ${editStudioTab === id ? "active" : ""}`}
-                          onClick={() => setEditStudioTab(id)}>{label}</button>
+                          style={boothCopy.position(copyId)} onClick={() => setEditStudioTab(id)}>{boothCopy.text(copyId)}</button>
                       ))}
                     </div>
-                    <details className="studio-more-tools">
-                      <summary>Alat lainnya{editStudioTab === "doodle" ? " · Coretan" : editStudioTab === "adjust" ? " · Atur foto" : ""}</summary>
+                    <details data-booth-element="edit.more_tools" style={boothElement("edit.more_tools")} className="studio-more-tools">
+                      <summary style={boothCopy.position("edit.more_tools")}>{boothCopy.text("edit.more_tools")}
+                        {editStudioTab === "doodle" || editStudioTab === "adjust" ? ` · ${boothCopy.text(`edit.${editStudioTab}`)}` : ""}
+                      </summary>
                       <div className="studio-extra-tool-grid">
-                        {[["doodle", "Coretan"], ["adjust", "Atur foto"]].map(([id, label]) => (
+                        {["doodle", "adjust"].map((id) => (
                           <button key={id} type="button" id={`studio-tool-${id}`} aria-pressed={editStudioTab === id}
                             aria-controls={`studio-panel-${id}`}
                             className={`secondary-button compact ${editStudioTab === id ? "active" : ""}`}
-                            onClick={() => setEditStudioTab(id)}>{label}</button>
+                            style={boothCopy.position(`edit.${id}`)} onClick={() => setEditStudioTab(id)}>{boothCopy.text(`edit.${id}`)}</button>
                         ))}
-                        <button type="button" className="secondary-button compact studio-reset-edit"
-                          onClick={handleResetAllDecorations}>Mulai ulang edit</button>
+                        <button style={boothCopy.position("edit.reset")} type="button" className="secondary-button compact studio-reset-edit"
+                          onClick={handleResetAllDecorations}>{boothCopy.text("edit.reset")}</button>
                       </div>
                     </details>
 
                     {/* TAB CONTENT: FILTER */}
                     {editStudioTab === "filter" && (
-                      <div className="studio-tab-panel" role="tabpanel" id="studio-panel-filter" aria-labelledby="studio-tool-filter">
+                      <div data-booth-element="edit.filter_panel" style={boothElement("edit.filter_panel")} className="studio-tab-panel" role="tabpanel" id="studio-panel-filter" aria-labelledby="studio-tool-filter">
                         <div className="studio-panel-header">
-                          <h3>{studioFilterScope === "selected" ? `Edit foto ${(slotPhotoMap[selectedTemplateSlot] ?? selectedTemplateSlot) + 1}` : "Pilih filter"}</h3>
-                          <span>Klik foto pada strip, lalu atur ukuran atau pilih filternya.</span>
+                          <h3 style={boothCopy.position(editFilterTitleCopy)}>{boothCopy.text(editFilterTitleCopy, { count: (slotPhotoMap[selectedTemplateSlot] ?? selectedTemplateSlot) + 1 })}</h3>
+                          <span style={boothCopy.position("edit.filter_instructions")}>{boothCopy.text("edit.filter_instructions")}</span>
                         </div>
                         {studioFilterScope === "selected" && (
-                          <div className="studio-photo-controls" role="group" aria-label="Ukuran foto terpilih">
+                          <div data-booth-element="edit.photo_size" style={boothElement("edit.photo_size")} className="studio-photo-controls" role="group" aria-label="Ukuran foto terpilih">
                             <label className="studio-photo-size-label" htmlFor="studio-photo-scale">
-                              <span>Ukuran foto</span>
+                              <span style={boothCopy.position("edit.photo_size")}>{boothCopy.text("edit.photo_size")}</span>
                               <output htmlFor="studio-photo-scale" aria-live="polite">{selectedSlotAdjustment.scale}%</output>
                             </label>
                             <input id="studio-photo-scale" type="range" min="100" max="240" step="1"
@@ -8202,30 +8250,31 @@ const hasMovedCarouselRef = useRef(false);
                               disabled={!photoboothSlotCaptures[slotPhotoMap[selectedTemplateSlot]]}
                               onChange={(event) => handleStudioPhotoScaleChange(event.target.value)} />
                             <div className="studio-photo-size-actions">
-                              <button type="button" className="secondary-button compact"
+                              <button style={boothCopy.position("edit.smaller")} type="button" className="secondary-button compact"
                                 disabled={!photoboothSlotCaptures[slotPhotoMap[selectedTemplateSlot]]}
-                                onClick={() => handleStudioPhotoScaleChange(selectedSlotAdjustment.scale - 12)}>Perkecil</button>
-                              <button type="button" className="secondary-button compact"
+                                onClick={() => handleStudioPhotoScaleChange(selectedSlotAdjustment.scale - 12)}>{boothCopy.text("edit.smaller")}</button>
+                              <button style={boothCopy.position("edit.larger")} type="button" className="secondary-button compact"
                                 disabled={!photoboothSlotCaptures[slotPhotoMap[selectedTemplateSlot]]}
-                                onClick={() => handleStudioPhotoScaleChange(selectedSlotAdjustment.scale + 12)}>Perbesar</button>
+                                onClick={() => handleStudioPhotoScaleChange(selectedSlotAdjustment.scale + 12)}>{boothCopy.text("edit.larger")}</button>
                               <button type="button" className="secondary-button compact" aria-label="Kembalikan ukuran foto ke 100%"
                                 disabled={!photoboothSlotCaptures[slotPhotoMap[selectedTemplateSlot]]}
                                 onClick={() => handleStudioPhotoScaleChange(100)}>100%</button>
                             </div>
-                            <span>Geser foto pada strip untuk mengatur posisinya.</span>
+                            <span style={boothCopy.position("edit.drag_photo")}>{boothCopy.text("edit.drag_photo")}</span>
                           </div>
                         )}
                         <label className="studio-filter-scope">
-                          Terapkan ke
-                          <select value={studioFilterScope === "all" ? "all" : String(selectedTemplateSlot)}
+                          <span style={boothCopy.position("edit.scope")}>{boothCopy.text("edit.scope")}</span>
+                          <select style={studioFilterScope === "all" ? boothCopy.position("edit.all_photos") : undefined}
+                            value={studioFilterScope === "all" ? "all" : String(selectedTemplateSlot)}
                             onChange={(event) => handleChangeStudioFilterTarget(event.target.value)}>
-                            <option value="all">Semua foto</option>
+                            <option value="all">{boothCopy.text("edit.all_photos")}</option>
                             {Array.from({ length: photoboothPhotoCount }, (_, index) => (
-                              <option key={index} value={index}>Foto {index + 1}</option>
+                              <option key={index} value={index}>{boothCopy.text("edit.photo", { count: index + 1 })}</option>
                             ))}
                           </select>
                         </label>
-                        <div className="studio-filter-grid">
+                        <div data-booth-element="edit.filter_grid" style={boothElement("edit.filter_grid")} className="studio-filter-grid">
                           {STUDIO_PHOTOBOOTH_EFFECTS.map((effect) => {
                             const targetSlot = studioFilterScope === "all" ? 0 : selectedTemplateSlot;
                             const targetIdx = slotPhotoMap[targetSlot] ?? targetSlot;
@@ -8234,23 +8283,25 @@ const hasMovedCarouselRef = useRef(false);
                               ? photoEffectMap.length >= photoboothCaptureCount && photoEffectMap.slice(0, photoboothCaptureCount).every((id) => id === effect.id)
                               : photoEffectMap[targetIdx] === effect.id;
                             return (
-                              <button
+                              <button data-booth-element="edit.filter_card" data-booth-text-scope="" style={boothElement("edit.filter_card")}
                                 key={effect.id}
                                 type="button"
                                 className={`studio-filter-card ${isActive ? "active" : ""}`}
                                 aria-pressed={isActive}
                                 onClick={() => handleSelectStudioFilter(effect.id)}
                               >
-                                <span
+                                <span data-booth-element="edit.filter_image"
                                   className="filter-sample"
-                                  style={{
+                                  style={boothElement("edit.filter_image", {
                                     filter: getPhotoboothEffect(effect.id).filter,
                                     backgroundImage: targetCapture
                                       ? `url(${targetCapture.image_url}?v=${streamVersion})`
                                       : undefined,
-                                  }}
+                                  })}
                                 />
-                                <strong>{effect.name}</strong>
+                                <strong style={boothCopy.position(`edit.effect_${effect.id.replaceAll("-", "_")}`)}>
+                                  {boothCopy.text(`edit.effect_${effect.id.replaceAll("-", "_")}`)}
+                                </strong>
                               </button>
                             );
                           })}
@@ -8260,22 +8311,22 @@ const hasMovedCarouselRef = useRef(false);
 
                     {/* SHARED STICKER AND TEXT PANEL */}
                     {editStudioTab === "decorations" && (
-                      <div className="studio-tab-panel" role="tabpanel" id="studio-panel-decorations" aria-labelledby="studio-tool-decorations">
+                      <div data-booth-element="edit.decorations_panel" style={boothElement("edit.decorations_panel")} className="studio-tab-panel" role="tabpanel" id="studio-panel-decorations" aria-labelledby="studio-tool-decorations">
                         <div className="studio-panel-header">
-                          <h3>Stiker & Teks</h3>
-                          <span>Pilih hiasan, lalu geser dan ubah ukurannya pada strip.</span>
+                          <h3 style={boothCopy.position("edit.stickers")}>{boothCopy.text("edit.stickers")}</h3>
+                          <span style={boothCopy.position("edit.sticker_instructions")}>{boothCopy.text("edit.sticker_instructions")}</span>
                         </div>
                         {selectedDecoration && renderStudioSelectionTools(selectedDecoration.type)}
-                        <div className="studio-sticker-grid studio-decoration-catalog">
+                        <div data-booth-element="edit.decorations_grid" style={boothElement("edit.decorations_grid")} className="studio-sticker-grid studio-decoration-catalog">
                           {publishedEditorItems.stickers.map((item) => (
-                            <button key={`sticker-${item.id}`} type="button" className="studio-sticker-btn"
+                            <button data-booth-element="edit.sticker" style={boothElement("edit.sticker")} key={`sticker-${item.id}`} type="button" className="studio-sticker-btn"
                               aria-label={`Tambahkan stiker ${item.name}`}
                               onClick={() => handleAddSticker(item.content, item.kind, item.id)}>
                               <span className="studio-sticker-thumb"><DecorationArtwork item={item} type="sticker" /></span>
                             </button>
                           ))}
                           {publishedEditorItems.texts.map((item) => (
-                            <button key={`text-${item.id}`} type="button" className="studio-preset-tag studio-designed-text studio-catalog-text"
+                            <button data-booth-element="edit.text_decoration" style={boothElement("edit.text_decoration")} key={`text-${item.id}`} type="button" className="studio-preset-tag studio-designed-text studio-catalog-text"
                               aria-label={`Tambahkan tulisan ${item.text}`} onClick={() => handleAddText(item.text, item.id)}>
                               <DecorationArtwork item={item} type="text" />
                             </button>
@@ -8286,29 +8337,29 @@ const hasMovedCarouselRef = useRef(false);
 
                     {/* TAB CONTENT: CORETAN / DOODLE */}
                     {editStudioTab === "doodle" && (
-                      <div className="studio-tab-panel" role="tabpanel" id="studio-panel-doodle" aria-labelledby="studio-tool-doodle">
+                      <div data-booth-element="edit.doodle_panel" style={boothElement("edit.doodle_panel")} className="studio-tab-panel" role="tabpanel" id="studio-panel-doodle" aria-labelledby="studio-tool-doodle">
                         <div className="studio-panel-header">
-                          <h3>Coretan</h3>
-                          <span>Gambar langsung pada strip foto.</span>
+                          <h3 style={boothCopy.position("edit.doodle")}>{boothCopy.text("edit.doodle")}</h3>
+                          <span style={boothCopy.position("edit.doodle_instructions")}>{boothCopy.text("edit.doodle_instructions")}</span>
                         </div>
 
-                        <div className="studio-subheading">Warna kuas</div>
-                        <div className="studio-color-swatches">
+                        <div style={boothCopy.position("edit.brush_color")} className="studio-subheading">{boothCopy.text("edit.brush_color")}</div>
+                        <div data-booth-element="edit.doodle_colors" style={boothElement("edit.doodle_colors")} className="studio-color-swatches">
                           {DOODLE_COLORS.map((color) => (
-                            <button
+                            <button data-booth-element="edit.doodle_color"
                               key={color.value}
                               type="button"
                               className={`studio-color-circle ${
                                 activeDoodleColor === color.value ? "active" : ""
                               }`}
-                              style={{ backgroundColor: color.value }}
+                              style={boothElement("edit.doodle_color", { backgroundColor: color.value })}
                               aria-label={`Warna kuas ${color.name}`}
                               onClick={() => setActiveDoodleColor(color.value)}
                             />
                           ))}
                         </div>
 
-                        <div className="studio-brush-sizes">
+                        <div data-booth-element="edit.brush_tools" style={boothElement("edit.brush_tools")} className="studio-brush-sizes">
                           {DOODLE_BRUSHES.map((brush) => (
                             <button
                               key={brush.id}
@@ -8321,27 +8372,27 @@ const hasMovedCarouselRef = useRef(false);
                                 setActiveDoodleSize(brush.width);
                               }}
                             >
-                              {brush.name}
+                              <span style={boothCopy.position(`edit.brush_${brush.id}`)}>{boothCopy.text(`edit.brush_${brush.id}`)}</span>
                             </button>
                           ))}
                         </div>
 
                         <div className="studio-doodle-actions">
-                          <button
+                          <button style={boothCopy.position("edit.undo")}
                             type="button"
                             className="secondary-button compact"
                             onClick={handleUndoDoodle}
                             disabled={stripDoodles.length === 0}
                           >
-                            Urungkan
+                            {boothCopy.text("edit.undo")}
                           </button>
-                          <button
+                          <button style={boothCopy.position("edit.clear_doodle")}
                             type="button"
                             className="secondary-button compact"
                             onClick={handleClearDoodles}
                             disabled={stripDoodles.length === 0}
                           >
-                            Hapus coretan
+                            {boothCopy.text("edit.clear_doodle")}
                           </button>
                         </div>
                       </div>
@@ -8349,14 +8400,14 @@ const hasMovedCarouselRef = useRef(false);
 
                     {/* TAB CONTENT: FRAME & PHOTO SLOTS */}
                     {editStudioTab === "adjust" && (
-                      <div className="studio-tab-panel" role="tabpanel" id="studio-panel-adjust" aria-labelledby="studio-tool-adjust">
+                      <div data-booth-element="edit.adjust_panel" style={boothElement("edit.adjust_panel")} className="studio-tab-panel" role="tabpanel" id="studio-panel-adjust" aria-labelledby="studio-tool-adjust">
                         <div className="studio-panel-header">
-                          <h3>Atur foto</h3>
-                          <span>Pilih foto untuk mengubah ukuran atau posisinya.</span>
+                          <h3 style={boothCopy.position("edit.adjust")}>{boothCopy.text("edit.adjust")}</h3>
+                          <span style={boothCopy.position("edit.adjust_instructions")}>{boothCopy.text("edit.adjust_instructions")}</span>
                         </div>
 
-                        <div className="studio-subheading">Warna bingkai</div>
-                        <div className="studio-frame-swatches">
+                        <div style={boothCopy.position("edit.frame_color")} className="studio-subheading">{boothCopy.text("edit.frame_color")}</div>
+                        <div data-booth-element="edit.frame_colors" style={boothElement("edit.frame_colors")} className="studio-frame-swatches">
                           {[
                             { name: "Putih gading", value: "#f7f7f2" },
                             { name: "Merah muda", value: "#f5dce5" },
@@ -8364,11 +8415,11 @@ const hasMovedCarouselRef = useRef(false);
                             { name: "Ungu muda", value: "#e9e2f3" },
                             { name: "Gelap", value: "#27252a" },
                           ].map((frame) => (
-                            <button
+                            <button data-booth-element="edit.frame_color"
                               key={frame.value}
                               type="button"
                               className={`studio-frame-swatch ${studioFrameColor === frame.value ? "active" : ""}`}
-                              style={{ backgroundColor: frame.value }}
+                              style={boothElement("edit.frame_color", { backgroundColor: frame.value })}
                               aria-label={`Bingkai ${frame.name}`}
                               title={frame.name}
                               aria-pressed={studioFrameColor === frame.value}
@@ -8377,18 +8428,19 @@ const hasMovedCarouselRef = useRef(false);
                           ))}
                         </div>
 
-                        <p className="studio-slot-hint">
-                          Geser foto pada strip untuk mengatur posisinya.
+                        <p style={boothCopy.position("edit.drag_slot")} className="studio-slot-hint">
+                          {boothCopy.text("edit.drag_slot")}
                         </p>
-                        <div className="photo-picker-grid">
+                        <div data-booth-element="edit.photo_picker" style={boothElement("edit.photo_picker")} className="photo-picker-grid">
                           {Array.from({ length: photoboothPhotoCount }, (_, index) => {
                             const photoIndex = slotPhotoMap[index];
                             const capture = photoboothSlotCaptures[photoIndex];
                             return (
-                              <button
+                              <button data-booth-element="edit.photo_choice" style={boothElement("edit.photo_choice")}
                                 type="button"
                                 key={`adjust-slot-${index}`}
                                 className={selectedTemplateSlot === index ? "photo-picker-button active" : "photo-picker-button"}
+                                data-booth-text-scope=""
                                 onClick={() => handleSelectTemplateSlot(index)}
                               >
                                 {capture ? (
@@ -8398,31 +8450,34 @@ const hasMovedCarouselRef = useRef(false);
                                     style={{ filter: getPhotoboothEffect(photoEffectMap[photoIndex]).filter }}
                                   />
                                 ) : (
-                                  <span className="studio-empty-slot">Kosong</span>
+                                  <span style={boothCopy.position("edit.empty_slot")} className="studio-empty-slot">{boothCopy.text("edit.empty_slot")}</span>
                                 )}
-                                <span>Foto {index + 1}</span>
+                                <span style={boothCopy.position("edit.photo_picker")}>{boothCopy.text("edit.photo_picker", { count: index + 1 })}</span>
                               </button>
                             );
                           })}
                         </div>
 
-                        <div className="studio-slot-controls">
-                          <span>Foto {selectedTemplateSlot + 1} · Ukuran {selectedSlotAdjustment.scale}%</span>
+                        <div data-booth-element="edit.photo_actions" style={boothElement("edit.photo_actions")} className="studio-slot-controls">
+                          <span style={boothCopy.position("edit.photo_details")}>
+                            {boothCopy.text("edit.photo_details", { count: selectedTemplateSlot + 1, size: selectedSlotAdjustment.scale })}
+                          </span>
                           <div className="studio-slot-action-row">
-                            <button type="button" className="secondary-button compact" onClick={() => updateTemplateSlotAdjustment({ scale: clampNumber(selectedSlotAdjustment.scale - 12, 100, 240) })} disabled={!photoboothSlotCaptures[slotPhotoMap[selectedTemplateSlot]]}>Perkecil</button>
-                            <button type="button" className="secondary-button compact" onClick={() => updateTemplateSlotAdjustment({ scale: clampNumber(selectedSlotAdjustment.scale + 12, 100, 240) })} disabled={!photoboothSlotCaptures[slotPhotoMap[selectedTemplateSlot]]}>Perbesar</button>
-                            <button type="button" className="secondary-button compact" onClick={() => updateTemplateSlotAdjustment({ rotation: ((selectedSlotAdjustment.rotation || 0) + 90) % 360 })} disabled={!photoboothSlotCaptures[slotPhotoMap[selectedTemplateSlot]]}>Putar 90°</button>
+                            <button style={boothCopy.position("edit.smaller")} type="button" className="secondary-button compact" onClick={() => updateTemplateSlotAdjustment({ scale: clampNumber(selectedSlotAdjustment.scale - 12, 100, 240) })} disabled={!photoboothSlotCaptures[slotPhotoMap[selectedTemplateSlot]]}>{boothCopy.text("edit.smaller")}</button>
+                            <button style={boothCopy.position("edit.larger")} type="button" className="secondary-button compact" onClick={() => updateTemplateSlotAdjustment({ scale: clampNumber(selectedSlotAdjustment.scale + 12, 100, 240) })} disabled={!photoboothSlotCaptures[slotPhotoMap[selectedTemplateSlot]]}>{boothCopy.text("edit.larger")}</button>
+                            <button style={boothCopy.position("edit.rotate")} type="button" className="secondary-button compact" onClick={() => updateTemplateSlotAdjustment({ rotation: ((selectedSlotAdjustment.rotation || 0) + 90) % 360 })} disabled={!photoboothSlotCaptures[slotPhotoMap[selectedTemplateSlot]]}>{boothCopy.text("edit.rotate")}</button>
                             <button
                               type="button"
                               className={`secondary-button compact ${pendingSwapSlot !== null ? "active" : ""}`}
+                              style={boothCopy.position(editSwapCopy)}
                               onClick={() => setPendingSwapSlot(pendingSwapSlot === null ? selectedTemplateSlot : null)}
                               disabled={!photoboothSlotCaptures[slotPhotoMap[selectedTemplateSlot]]}
                             >
-                              {pendingSwapSlot === null ? "Tukar foto" : "Batal tukar"}
+                              {boothCopy.text(editSwapCopy)}
                             </button>
                           </div>
                           {pendingSwapSlot !== null && (
-                            <span className="studio-swap-prompt">Ketuk foto lain pada strip untuk menukar posisi.</span>
+                            <span style={boothCopy.position("edit.swap_instructions")} className="studio-swap-prompt">{boothCopy.text("edit.swap_instructions")}</span>
                           )}
                         </div>
                       </div>
@@ -8431,17 +8486,18 @@ const hasMovedCarouselRef = useRef(false);
                 </div>
 
                 {/* FOOTER ACTION BAR */}
-                <div className="step-footer studio-footer">
-                  <button
+                <div data-booth-element="edit.footer" style={boothElement("edit.footer")} className="step-footer studio-footer">
+                  <button style={boothCopy.position("edit.back")}
                     type="button"
                     className="secondary-button compact studio-back-btn"
                     onClick={() => setPhotoboothStep(isOtoMode ? 3 : 2)}
                   >
-                    Kembali ke foto
+                    {boothCopy.text("edit.back")}
                   </button>
                   <button
                     type="button"
                     className="upload-button compact main-cta-glow studio-finish-btn"
+                    style={boothCopy.position(editNextCopy)}
                     onClick={finalizePhotobooth}
                     disabled={
                       captures.length < photoboothCaptureCount ||
@@ -8449,81 +8505,68 @@ const hasMovedCarouselRef = useRef(false);
                       isFinalizingPhotobooth
                     }
                   >
-                    {isFinalizingPhotobooth ? "Menyiapkan hasil..." : "Lanjut cetak & simpan"}
+                    {boothCopy.text(editNextCopy)}
                   </button>
                 </div>
               </section>
             )}
 
             {((isOtoMode && photoboothStep === 5) || (!isOtoMode && photoboothStep === 4)) && (
-              <section className="step-panel photobooth-drive-panel">
-                <section className="photobooth-final-preview">
-                  <div className="template-panel-header">
+              <section data-booth-element="result.panel" style={boothElement("result.panel")} className="step-panel photobooth-drive-panel">
+                <section data-booth-element="result.preview_card" style={boothElement("result.preview_card")} className="photobooth-final-preview">
+                  <div data-booth-element="result.preview_heading" style={boothElement("result.preview_heading")} className="template-panel-header">
                     <div>
-                      <h2>Hasil Photobooth</h2>
-                      <span>
-                        Hasil memakai {selectedPhotoboothStrip?.name || activePhotoboothTemplate?.name || "strip terpilih"} dan akan masuk ke Google Drive serta printer.
+                      <h2 style={boothCopy.position("result.title")}>{boothCopy.text("result.title")}</h2>
+                      <span style={boothCopy.position(resultInstructionsCopy)}>
+                        {boothCopy.text(resultInstructionsCopy, { strip: resultStripName })}
                       </span>
                     </div>
                   </div>
                   <PhotoboothGifResults printUrl={photoboothFinalComposite?.dataUrl || photoboothFinalPreviewUrl}
-                    assets={photoboothGifAssets} busy={isPreparingPhotoboothGif} errors={photoboothGifErrors}
+                    assets={photoboothGifAssets} busy={isPreparingPhotoboothGif} errors={photoboothGifErrors} copy={boothCopy} elementStyle={boothElement}
                     canRetry={!isFinalizingPhotobooth && !!photoboothFinalComposite}
                     onRetry={() => photoboothFinalComposite && preparePhotoboothGifs(photoboothFinalComposite)} />
                 </section>
-                <section className="photobooth-drive-card">
-                  <div className="template-panel-header">
+                <section data-booth-element="result.digital_card" style={boothElement("result.digital_card")} className="photobooth-drive-card">
+                  <div data-booth-element="result.digital_heading" style={boothElement("result.digital_heading")} className="template-panel-header">
                     <div>
-                      <h2>Ambil Foto Digital</h2>
-                      <span>{photoboothDriveResult?.queued ? "Tersimpan lokal; menunggu pengiriman Drive otomatis." : photoboothDriveResult ? "Folder siap; hasil masuk antrean pengiriman." : "Strip JPG untuk cetak; GIF digital disertakan ke folder hasil."}</span>
+                      <h2 style={boothCopy.position("result.digital")}>{boothCopy.text("result.digital")}</h2>
+                      <span style={boothCopy.position(deliveryHintCopy)}>{boothCopy.text(deliveryHintCopy)}</span>
                     </div>
                   </div>
                   {isUploadingPhotoboothDrive ? (
-                    <span className="upload-status-text">Membuat folder dan mengupload hasil JPG / GIF...</span>
+                    <span style={boothCopy.position("result.uploading")} className="upload-status-text">{boothCopy.text("result.uploading")}</span>
                   ) : photoboothDriveResult ? (
-                    <div className="drive-result">
-                      <div className="drive-result-copy">
-                        <strong>{photoboothDriveResult.folder_name}</strong>
+                    <div data-booth-element="result.drive_result" style={boothElement("result.drive_result")} className="drive-result">
+                      <div data-booth-element="result.drive_link" style={boothElement("result.drive_link")} className="drive-result-copy">
+                        <strong data-booth-element="result.folder_name" style={boothElement("result.folder_name")}>{photoboothDriveResult.folder_name}</strong>
                         {photoboothDriveResult.folder_url && (
-                          <a
+                          <a style={boothCopy.position("result.open_drive")}
                             href={photoboothDriveResult.folder_url}
                             target="_blank"
                             rel="noreferrer"
                           >
-                            Buka Folder Drive
+                            {boothCopy.text("result.open_drive")}
                           </a>
                         )}
                       </div>
-                      <PhotoboothQrCode value={photoboothDriveResult.folder_url} />
+                      <PhotoboothQrCode value={photoboothDriveResult.folder_url} copy={boothCopy} elementStyle={boothElement} />
                     </div>
                   ) : (
-                    <span className="upload-status-text">
-                      {photoboothDeliveryStatus.drive === "queued"
-                        ? "Tersimpan lokal, menunggu pengiriman Drive otomatis"
-                        : photoboothDeliveryStatus.drive === "failed"
-                        ? "Upload ke Google Drive gagal. Anda dapat mencoba lagi."
-                        : photoboothDeliveryStatus.drive === "success"
-                          ? "Folder Drive siap; hasil masuk antrean pengiriman."
-                          : photoboothDeliveryStatus.drive === "pending"
-                            ? "Mengupload strip final ke Google Drive..."
-                            : "Belum ada hasil final yang diupload."}
+                    <span className="upload-status-text" style={boothCopy.position(deliveryStatusCopy)}>
+                      {boothCopy.text(deliveryStatusCopy)}
                     </span>
                   )}
-                  <div className="photobooth-delivery-status">
-                    <strong>Printer</strong>
-                    <span>
-                      {photoboothDeliveryStatus.printer === "success"
-                        ? "Strip sudah dikirim ke printer."
-                        : photoboothDeliveryStatus.printer === "failed"
-                          ? printError || "Pengiriman ke printer gagal."
-                          : photoboothDeliveryStatus.printer === "pending"
-                            ? "Mengirim strip final ke printer..."
-                            : "Menunggu hasil final."}
+                  <div data-booth-element="result.printer" style={boothElement("result.printer")} className="photobooth-delivery-status">
+                    <strong style={boothCopy.position("result.printer")}>{boothCopy.text("result.printer")}</strong>
+                    <span style={boothCopy.position(printStatusCopy)}>
+                      {boothCopy.text(printStatusCopy)}
+                      {photoboothDeliveryStatus.printer === "failed" && printError && <> {printError}</>}
                     </span>
                     {photoboothFinalComposite && (
-                      <div className="photobooth-retry-actions">
+                      <div data-booth-element="result.retry" style={boothElement("result.retry")} className="photobooth-retry-actions">
                         {photoboothDeliveryStatus.drive === "failed" && (
-                          <button
+                          <button style={boothCopy.position("result.retry_upload")}
                             type="button"
                             className="secondary-button compact"
                             disabled={isUploadingPhotoboothDrive}
@@ -8535,11 +8578,11 @@ const hasMovedCarouselRef = useRef(false);
                               setPhotoboothDeliveryStatus((current) => ({ ...current, drive: success ? "success" : "failed" }));
                             }}
                           >
-                            Ulangi upload
+                            {boothCopy.text("result.retry_upload")}
                           </button>
                         )}
                         {photoboothDeliveryStatus.printer === "failed" && (
-                          <button
+                          <button style={boothCopy.position("result.reprint")}
                             type="button"
                             className="secondary-button compact"
                             disabled={isPrintingStrip}
@@ -8549,28 +8592,29 @@ const hasMovedCarouselRef = useRef(false);
                               setPhotoboothDeliveryStatus((current) => ({ ...current, printer: success ? "success" : "failed" }));
                             }}
                           >
-                            Cetak ulang
+                            {boothCopy.text("result.reprint")}
                           </button>
                         )}
                       </div>
                     )}
                   </div>
                 </section>
-                <div className="step-footer">
+                <div data-booth-element="result.footer" style={boothElement("result.footer")} className="step-footer">
                   {photoboothAdminSettings.editEnabled && (
-                    <button
+                    <button style={boothCopy.position("result.back")}
                       type="button"
                       className="secondary-button compact"
                       onClick={() => setPhotoboothStep(isOtoMode ? 4 : 3)}
                       disabled={isFinalizingPhotobooth || isPreparingPhotoboothGif}
                     >
-                      Kembali Edit
+                      {boothCopy.text("result.back")}
                     </button>
                   )}
                   {!photoboothFinalComposite && (
                     <button
                       type="button"
                       className="upload-button compact main-cta-glow"
+                      style={boothCopy.position(printButtonCopy)}
                       onClick={finalizePhotobooth}
                       disabled={
                         isFinalizingPhotobooth ||
@@ -8578,16 +8622,16 @@ const hasMovedCarouselRef = useRef(false);
                         filledStripSlotCount < Math.min(activePhotoboothTemplateSlots.length, photoboothPhotoCount)
                       }
                     >
-                      {isFinalizingPhotobooth ? "Menyusun hasil..." : "Cetak & Simpan ✨"}
+                      {boothCopy.text(printButtonCopy)}
                     </button>
                   )}
-                    <button
+                    <button style={boothCopy.position("result.finish")}
                       type="button"
                       className="upload-button compact finish-button"
                       onClick={handleFinishPhotoboothSession}
                       disabled={isUploadingPhotoboothDrive || isFinalizingPhotobooth || isPreparingPhotoboothGif}
                     >
-                      Selesai
+                      {boothCopy.text("result.finish")}
                     </button>
                 </div>
               </section>
@@ -10106,7 +10150,11 @@ onPointerMove={onEditCropPointerMove}
                 <TimingOperationsSettings settings={photoboothAdminSettings} onChange={setPhotoboothAdminSettings} />
               </div>
               <div hidden={adminTab !== 'photobooth'} className="booth-appearance-slot">
-                <BoothAppearanceSettings apiUrl={API_URL} backendReady={backendReady} appearanceState={boothAppearance} />
+                <BoothAppearanceSettings apiUrl={API_URL} backendReady={backendReady} appearanceState={boothAppearance}
+                  onOpenTextLayout={() => setAdminTab('text-layout')} />
+              </div>
+              <div hidden={adminTab !== 'text-layout'} className="booth-appearance-slot">
+                <BoothScreenTextSettings apiUrl={API_URL} backendReady={backendReady} appearanceState={boothAppearance} />
               </div>
               <div className="admin-column admin-column-left">
 
@@ -10925,8 +10973,9 @@ onPointerMove={onEditCropPointerMove}
         )}
 
       {activeView === 'photobooth'
-        ? <BoothStatusToast message={status} fullscreen={boothFullscreen.fullscreen} />
-        : status && <div className="app-status">{status}</div>}
+        ? <BoothStatusToast message={statusText} fullscreen={boothFullscreen.fullscreen}
+            style={boothElement("notice.toast", boothCopy.position(status?.copyId))} closeStyle={boothElement("notice.close")} />
+        : statusText && <div className="app-status">{statusText}</div>}
     </div>
   );
 }

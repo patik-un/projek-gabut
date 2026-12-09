@@ -12,6 +12,7 @@ import { resolveEditorText, resolveEditorTextItem } from "./photoboothEditor.js"
 import { decorationStyle } from "./decorationArtwork.js";
 import { normalizeCaptureReview, advanceCaptureReview } from './captureReview.js';
 import { normalizeBoothOperations } from './boothOperations.js';
+import { createBoothScreenCopy } from './boothScreenText.js';
 
 const require = createRequire(import.meta.url);
 const { parse } = require("@babel/parser");
@@ -86,7 +87,8 @@ test("the Photobooth header button enters and exits fullscreen without changing 
   const fullscreenChanges = [];
   const context = {
     React, sisikitaCompanyLogo: "/logo.png", activeView: "photobooth", photoboothStep: 3,
-    photoboothStepItems: [{ step: 3, label: "Kamera" }], sessionTimeExpired: false,
+    photoboothStepItems: [{ step: 3, copyId: "header.capture" }], headerStepCopy: "header.capture", sessionTimeExpired: false,
+    boothCopy: createBoothScreenCopy(), boothElement: (_id, base) => base,
     isRenderingPhotoboothPreview: false, setActiveView: () => assert.fail("view changed"),
     setPhotoboothStep: () => assert.fail("step changed"),
     boothFullscreen: { fullscreen: false, change: (value) => fullscreenChanges.push(value) },
@@ -1028,6 +1030,8 @@ test('live camera remains mounted while showing the captured photo for review', 
   const {transformSync}=require('esbuild');
   const code=transformSync(`(${source.slice(frame.start,frame.end)})`,{loader:'jsx',jsxFactory:'React.createElement',jsxFragment:'React.Fragment'}).code;
   const context={React,showResult:true,latestCapture:{image_url:'http://test/photo.jpg',filename:'photo.jpg'},streamVersion:1,
+    boothCopy: createBoothScreenCopy(), boothElement: (_id, base) => base,
+    captureFocusCopy: "capture.focus", captureCameraCopy: "capture.inactive",
     attachCameraVideoElement(){},cameraPreviewSource:'browser',handleBrowserCameraReady(){},handleBackendCameraLoad(){},handleBackendCameraError(){},
     backendReady:true,API_URL:'http://test',cameraActive:true,captureOnly:false,captures:[{}],photoboothCaptureCount:1,retakeTarget:null,
     autoCaptureReady:false,autoCaptureCountdown:null, captureGlowStyle: { filter: "brightness(1.09)" }};

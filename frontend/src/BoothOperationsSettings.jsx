@@ -4,7 +4,7 @@ import { requestBackendJson } from './backendRequest.js';
 import { normalizeCaptureReview } from './captureReview.js';
 import { normalizeBoothOperations } from './boothOperations.js';
 
-export const ADMIN_TABS = [['photobooth', 'Photobooth'], ['strip', 'Strip'], ['camera', 'Kamera'], ['print', 'Cetak'], ['timing', 'Waktu'], ['system', 'Sistem']];
+export const ADMIN_TABS = [['photobooth', 'Photobooth'], ['text-layout', 'Desain Photobooth'], ['strip', 'Strip'], ['camera', 'Kamera'], ['print', 'Cetak'], ['timing', 'Waktu'], ['system', 'Sistem']];
 export function AdminOperationsTabs({ value, onChange }) {
   return <nav className="admin-operations-tabs" aria-label="Pengaturan admin">
     {ADMIN_TABS.map(([id, label]) => <button key={id} type="button" aria-pressed={value === id}
